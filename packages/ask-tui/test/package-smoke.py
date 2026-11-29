@@ -46,7 +46,7 @@ def main():
                 "id": "package-smoke", "object": "chat.completion", "created": 0, "model": "smoke",
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {
                     "role": "assistant", "content": (
-                        '<update path="sample.ts">\n<<<<<<< SEARCH\nconst x = 1;\n'
+                         '**Saved reply marker**\n\n<update path="sample.ts">\n<<<<<<< SEARCH\nconst x = 1;\n'
                         '=======\nconst x = 2;\n>>>>>>> REPLACE\n</update>'
                     ),
                 }}],
@@ -118,6 +118,8 @@ def main():
             wait_for(lambda: b"Ready" in output, "native renderer startup")
             wait_for(lambda: b"using ask" in output, "unavailable saved theme fallback notice")
             assert json.loads(saved.read_text())["theme"] == "project-only"
+            os.write(master, b"/rename smoke-work\r")
+            wait_for(lambda: b"Renamed default to smoke-work" in output, "rename the saved startup thread")
             # Trailing question text keeps the @ picker closed when Enter submits.
             os.write(master, b"Update @sample.ts please\r")
             wait_for(lambda: b"/review to inspect" in output, "completion and proposal summary")
@@ -138,10 +140,7 @@ def main():
             assert not (cwd / "preload-executed").exists(), "repository preload executed"
             # Wait for the local write to finish updating the UI before quitting.
             wait_for(lambda: b"Applied updates" in output, "write confirmation")
-            # Naming a temporary conversation saves it. Switching away and
-            # back restores history, never a pending edit or a provider call.
-            os.write(master, b"/switch smoke-work\r")
-            wait_for(lambda: b"Thread: smoke-work" in output, "named conversation")
+            # Switching away and back restores history, never a pending edit or a provider call.
             os.write(master, b"/switch smoke-other\r")
             wait_for(lambda: b"Thread: smoke-other" in output, "empty second thread")
             os.write(master, b"/sessions\r")
@@ -164,7 +163,7 @@ def main():
             os.write(master, b"/quit\r")
             wait_for(lambda: process.poll() is not None, "clean exit")
             assert process.returncode == 0, process.returncode
-            # A fresh process starts temporary, but can resume the same saved turn.
+            # A fresh process resumes the selected thread without a command.
             selector.unregister(master)
             os.close(master)
             master, slave = pty.openpty()
@@ -175,10 +174,9 @@ def main():
                                        stdout=slave, stderr=slave, start_new_session=True)
             os.close(slave)
             slave = None
-            wait_for(lambda: b"(temporary)" in output, "temporary conversation after restart")
-            os.write(master, b"/switch smoke-review\r")
-            wait_for(lambda: b"Thread: smoke-review" in output, "reopened renamed thread")
-            assert b"Update @sample.ts please" in output, "previous user turn missing"
+            wait_for(lambda: all(text in output for text in (b"Resumed saved thread: smoke-review",
+                                                            b"Update @sample.ts please", b"Saved reply marker")),
+                     "selected thread and restored transcript after restart")
             assert len(requests) == 3, "loading history triggered a completion"
             os.write(master, b"/quit\r")
             wait_for(lambda: process.poll() is not None, "clean exit after restart")

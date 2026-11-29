@@ -20,7 +20,7 @@ Usage: ask-tui [--model <id>] [--base-url <url>] [--api-key <key>]
                [--system <text>] [--max-tokens <n>] [--temperature <n>]
                [--allow-insecure-http] [--skill <name>]... [--list-skills]
                [--context-window <tokens>] [--timeout <seconds>] [--theme <name>] [--no-mouse]
-               [--config <dir>] [--show-config] [--no-instructions]
+               [--config <dir>] [--show-config] [--no-instructions] [--new | --no-session]
 Configuration is shared with ask (lowest precedence first): ~/.config/ask/ (or
 $XDG_CONFIG_HOME/ask), --config <dir> or $ASK_CONFIG, the project's ask.json(c),
 its .ask/ directory, $ASK_CONFIG_CONTENT, ASK_* variables, then flags. TUI settings
@@ -33,7 +33,9 @@ instructions files, are added to the system prompt; --no-instructions skips them
 One logical completion per submission; no model tools or agent loop.
 Up to two SDK retries resend the same request body after transient failures.
 Mention @files or @folders anywhere. Suggested updates require review and /apply.
-History is temporary until /switch <name> saves or opens a shared CLI thread.
+Opens the current shared CLI thread (default if none is selected).
+ --new creates a separate empty saved thread, even if ASK_SESSION=0.
+ --no-session or ASK_SESSION=0 starts a temporary chat; /switch can save it later.
 Ctrl+C copies a selection, otherwise exits.
 Ctrl+D always exits. /help lists commands.
 --skill selects instructions for this chat; repeat to compose skills.
@@ -60,7 +62,7 @@ async function main() {
     "context-window": { type: "string" }, "no-mouse": { type: "boolean" },
     timeout: { type: "string" }, theme: { type: "string" },
     config: { type: "string" }, "show-config": { type: "boolean" }, "no-instructions": { type: "boolean" },
-    "check-config": { type: "boolean" },
+    "check-config": { type: "boolean" }, new: { type: "boolean" }, "no-session": { type: "boolean" },
   } });
   if (values.help) { process.stdout.write(HELP); return; }
   if (!("Bun" in globalThis)) throw new Error("ask-tui requires Bun 1.3.14+; the existing ask CLI still runs on Node.");
@@ -138,7 +140,7 @@ async function main() {
     : loadInstructions(loaded.instructions, loaded.projectRoot);
   const startupInstructions = await readInstructions();
   const lifetime = new AbortController();
-  const chat = new TuiChat(createClient({
+  const chat = await TuiChat.launch(createClient({
     apiKey, baseURL, organization: settings.endpoint.organization, project: settings.endpoint.project,
     timeoutMs, signal: lifetime.signal,
   }), {
@@ -147,7 +149,7 @@ async function main() {
     contextWindow: settings.tui.contextWindow,
     skillRoots: skillSearchPaths(cwd, process.env, values.config),
     instructions: async () => renderInstructions((await readInstructions()).files),
-  });
+  }, { newThread: values.new, noSession: values["no-session"] });
   await chat.selectSkills(values.skill ?? []);
   // Never load the native UI from the existing Node entry point or offline help.
   const [{ createCliRenderer }, { mountChatUI }] = await Promise.all([

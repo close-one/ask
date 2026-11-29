@@ -53,8 +53,13 @@ The TUI SHALL support `/rename <new-name>` for the active saved thread, includin
 - **WHEN** that process attempts to save its old revision of `work`
 - **THEN** the store reports a conflict without recreating `work` or overwriting `flint-debug`
 
-### Requirement: Explicit persistence
-A plain TUI launch SHALL start temporary, even if the CLI has a current thread. Selecting an unused name from a temporary conversation SHALL save that conversation under the name. Selecting an existing name SHALL NOT discard a nonempty temporary conversation or append it to the destination.
+### Requirement: Saved by default
+A plain TUI launch SHALL open the shared thread named by `ASK_SESSION` or the project's selected thread, falling back to `default`, and create it if missing. Launching with `--no-session` or `ASK_SESSION=0` SHALL start temporary. Selecting an unused name from a temporary conversation SHALL save that conversation under the name. Selecting an existing name SHALL NOT discard a nonempty temporary conversation or append it to the destination.
+
+#### Scenario: Start a new saved thread
+- **WHEN** the user launches `ask-tui --new`
+- **THEN** the TUI creates and selects a separate empty saved thread even if `ASK_SESSION` is set, leaving the previous thread intact
+- **AND** combining `--new` with `--no-session` is rejected
 
 #### Scenario: Opt in after starting a conversation
 - **WHEN** the user asks a question in a temporary TUI and switches to an unused name

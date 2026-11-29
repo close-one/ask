@@ -7,8 +7,75 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { createClient, type OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { readCurrentSession, readThread, sessionPath } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, readCurrentSession, readThread, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../src/chat.ts";
+
+test("TUI launch uses the shared default thread unless sessions are disabled", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  assert.equal((await TuiChat.launch(client, { cwd, env }, { noSession: true })).threadName, null);
+  assert.equal((await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "0" } })).threadName, null);
+  await assert.rejects(stat(env.ASK_STATE_DIR), { code: "ENOENT" });
+
+  const chat = await TuiChat.launch(client, { cwd, env });
+  assert.equal(chat.threadName, "default");
+  assert.equal(chat.resumedThreadName, null);
+  assert.deepEqual((await readThread({ scope: cwd, name: "default", env })).session?.turns, []);
+  await chat.renameThread("work");
+  assert.equal(await readCurrentSession(cwd, env), "work");
+  const resumed = await TuiChat.launch(client, { cwd, env });
+  assert.equal(resumed.threadName, "work");
+  assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
+  assert.equal((await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "override" } })).threadName, "override");
+});
+
+test("TUI --new selects an empty saved thread without changing the previous one", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-new-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  const previous = await TuiChat.launch(client, { cwd, env });
+  await writeFile(path.join(cwd, "a.ts"), "const x = 1;");
+  await previous.attach("a.ts");
+  const oldKey = { scope: cwd, name: "default", env };
+  const before = await readThread(oldKey);
+
+  await assert.rejects(TuiChat.launch(client, { cwd, env }, { newThread: true, noSession: true }), /cannot be combined/);
+  const fresh = await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "0" } }, { newThread: true });
+  const name = fresh.threadName;
+  assert.ok(name && name !== previous.threadName);
+  assert.equal(fresh.resumedThreadName, null);
+  assert.deepEqual(fresh.savedTurns, []);
+  assert.deepEqual(fresh.attachmentPaths, []);
+  assert.deepEqual((await readThread({ ...oldKey, name })).session?.turns, []);
+  assert.deepEqual(await readThread(oldKey), before);
+  assert.equal(await readCurrentSession(cwd, env), name);
+});
+
+test("TUI restores the full display transcript after repeated CLI compaction", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-compact-restart-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const key = { scope: cwd, name: "work", env };
+  const turn = (question: string, answer: string) => ({ ...key, question, answer, refs: [] });
+  const first = applyCompaction(appendTurn(null, turn("first", "first reply")), "first summary");
+  const second = applyCompaction(appendTurn(first, turn("second", "second reply")), "second summary");
+  const saved = appendTurn(second, turn("third", "third reply"));
+  await commitThread(key, saved, null, "select");
+
+  const chat = await TuiChat.launch(createClient({ apiKey: "test" }), { cwd, env });
+  assert.deepEqual(chat.transcriptTurns.map(t => t.answer), [
+    "first reply", "first summary", "second reply", "second summary", "third reply",
+  ]);
+  assert.deepEqual(sessionMessages((await readThread(key)).session).map(m => m.content), [
+    "<conversation-summary>\nsecond summary\n</conversation-summary>", "third", "third reply",
+  ]);
+  await chat.clearConversation();
+  assert.deepEqual(chat.transcriptTurns, []);
+  assert.equal((await readThread(key)).session?.transcriptPrefix, undefined);
+});
 
 test("CLI/TUI handoff survives restart, context changes, and conflicts without additional completions", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-handoff-"));
@@ -81,10 +148,12 @@ test("CLI/TUI handoff survives restart, context changes, and conflicts without a
   assert.equal(requests.length, 6, "rename and CLI inspection never call the provider");
   const followUp = await restarted.submit("continue after rename");
   assert.equal(followUp.saveError, undefined);
-  const reloaded = open();
-  await reloaded.switchThread("flint-debug");
+  const reloaded = await TuiChat.launch(createClient({ apiKey: "test", baseURL }), { cwd, env });
+  assert.equal(reloaded.threadName, "flint-debug");
   assert.deepEqual(reloaded.prompts, restarted.prompts);
   assert.equal(reloaded.prompts.at(-1), "continue after rename");
+  assert.deepEqual(reloaded.savedTurns.map(turn => turn.answer), restarted.savedTurns.map(turn => turn.answer));
+  assert.equal(reloaded.lastAnswer, "answer 7");
   assert.deepEqual(reloaded.attachmentPaths, ["a.ts"]);
   await restarted.newThread();
   assert.deepEqual(restarted.prompts, []);

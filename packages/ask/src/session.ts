@@ -70,6 +70,8 @@ export interface Session {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly turns: readonly SessionTurn[];
+  /** Older turns kept for display, never sent back to the model. */
+  readonly transcriptPrefix?: readonly SessionTurn[];
   /** Composer recall only. A failed submission has no answer and is never a model turn. */
   readonly failedPrompts?: readonly { readonly afterTurns: number; readonly text: string }[];
   /** Context retained independently of conversation turns by /clear. */
@@ -152,6 +154,7 @@ function isSession(value: unknown): value is Session {
     typeof candidate.scope === "string" &&
     typeof candidate.createdAt === "string" && typeof candidate.updatedAt === "string" && Number.isFinite(Date.parse(candidate.updatedAt)) &&
     Array.isArray(candidate.turns) && candidate.turns.every(isTurn) &&
+    (candidate.transcriptPrefix === undefined || (Array.isArray(candidate.transcriptPrefix) && candidate.transcriptPrefix.every(isTurn))) &&
     (candidate.failedPrompts === undefined || (Array.isArray(candidate.failedPrompts) &&
       candidate.failedPrompts.every((p, i, all) => p && typeof p.text === "string" && count(p.afterTurns) &&
         p.afterTurns <= candidate.turns!.length && (i === 0 || all[i - 1]!.afterTurns <= p.afterTurns)))) &&
@@ -378,8 +381,9 @@ export async function clearSession(key: SessionKey, now: Date = new Date()): Pro
   const { session: current, revision } = await readThread(key);
   if (!current) return null;
   const timestamp = now.toISOString();
+  const { transcriptPrefix: _prefix, ...retained } = current;
   const cleared: Session = {
-    ...current, version: SESSION_VERSION, createdAt: timestamp, updatedAt: timestamp, turns: [], failedPrompts: [],
+    ...retained, version: SESSION_VERSION, createdAt: timestamp, updatedAt: timestamp, turns: [], failedPrompts: [],
     context: { refs: sessionRefs(current), skills: sessionSkills(current) },
   };
   await commitThread(key, cleared, revision, "clear");
@@ -459,7 +463,9 @@ export function rememberFailedPrompt(session: Session, text: string): Session {
 /** Keep recall positions aligned when either interface trims the oldest turns. */
 export function dropOldestTurns(session: Session, dropped: number): Session {
   if (!dropped) return session;
-  return { ...session, turns: session.turns.slice(dropped), ...(session.failedPrompts && {
+  return { ...session, turns: session.turns.slice(dropped), ...(session.transcriptPrefix && {
+    transcriptPrefix: [...session.transcriptPrefix, ...session.turns.slice(0, dropped)],
+  }), ...(session.failedPrompts && {
     failedPrompts: session.failedPrompts.filter(p => p.afterTurns >= dropped)
       .map(p => ({ ...p, afterTurns: p.afterTurns - dropped })),
   }) };
@@ -490,8 +496,8 @@ export function buildCompactionPrompt(session: Session): string {
 }
 
 /**
- * Replace the thread with a single summary turn, keeping every attached ref so
- * files stay in context. Lossy by design, hence the explicit verb.
+ * Replace active model history with a summary while keeping the original turns
+ * for transcript display and attached refs for future requests.
  */
 export function applyCompaction(
   session: Session,
@@ -503,6 +509,7 @@ export function applyCompaction(
     ...session,
     updatedAt: timestamp,
     failedPrompts: [],
+    transcriptPrefix: [...(session.transcriptPrefix ?? []), ...session.turns],
     turns: [
       {
         at: timestamp,
@@ -589,6 +596,7 @@ export function appendTurn(session: Session | null, options: AppendOptions): Ses
     ...(session?.context ? { context: session.context } : {}),
     ...(session?.selection ? { selection: session.selection } : {}),
     ...(session?.failedPrompts ? { failedPrompts: session.failedPrompts } : {}),
+    ...(session?.transcriptPrefix ? { transcriptPrefix: session.transcriptPrefix } : {}),
     turns: [...(session?.turns ?? []), turn],
   };
 }

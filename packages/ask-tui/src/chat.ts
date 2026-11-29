@@ -10,7 +10,7 @@ import { terminalField } from "@codehaus-au/ask/internal/terminal";
 import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/internal/refs";
 import {
   commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
-  dropOldestTurns, listSessions, readThread, rememberFailedPrompt, scopedPath, sessionMessages, sessionPrompts,
+  dropOldestTurns, listSessions, readThread, rememberFailedPrompt, resolveSessionName, scopedPath, sessionMessages, sessionPrompts,
   renameThread as renameSavedThread, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
   type Session, type SessionTurn, type ThreadSelection,
 } from "@codehaus-au/ask/internal/session";
@@ -88,6 +88,7 @@ export class TuiChat {
   private readonly options: TuiChatOptions;
   private record: Session;
   private named = false;
+  private resumedAtLaunch: string | null = null;
   private revision: string | null = null;
   private unsaved = false;
   private attachments: string[] = [];
@@ -114,6 +115,20 @@ export class TuiChat {
     }
   }
 
+  static async launch(client: ChatClient, options: TuiChatOptions,
+    startup: { readonly newThread?: boolean | undefined; readonly noSession?: boolean | undefined } = {}): Promise<TuiChat> {
+    if (startup.newThread && startup.noSession) throw new Error("--new cannot be combined with --no-session.");
+    const chat = new TuiChat(client, options);
+    const env = options.env ?? process.env;
+    if (startup.newThread) {
+      await chat.newThread();
+    } else if (!startup.noSession && env["ASK_SESSION"] !== "0") {
+      const name = await resolveSessionName(chat.scope, undefined, env);
+      if (await chat.openThread("/switch", name)) chat.resumedAtLaunch = name;
+    }
+    return chat;
+  }
+
   get attachmentPaths(): readonly string[] { return this.attachments.map((file) => path.relative(this.options.cwd, file) || "."); }
   get pendingCount(): number { return this.pending.length; }
   get pendingReviews(): readonly { path: string; reviewed: boolean }[] {
@@ -124,7 +139,11 @@ export class TuiChat {
   get excludedFilePaths(): readonly string[] { return [...this.excludedFiles].map((file) => path.relative(this.options.cwd, file)); }
   get lastAnswer(): string | null { return this.record.turns.findLast(t => !t.summary)?.answer ?? null; }
   get threadName(): string | null { return this.named ? this.record.name : null; }
+  get resumedThreadName(): string | null { return this.resumedAtLaunch; }
   get savedTurns(): readonly SessionTurn[] { return this.record.turns; }
+  get transcriptTurns(): readonly SessionTurn[] {
+    return [...(this.record.transcriptPrefix ?? []), ...this.record.turns];
+  }
   get prompts(): string[] {
     return sessionPrompts(this.record);
   }
@@ -185,7 +204,7 @@ export class TuiChat {
     } finally { this.busy = false; }
   }
 
-  private async openThread(command: "/switch" | "/new", name: string): Promise<void> {
+  private async openThread(command: "/switch" | "/new", name: string): Promise<boolean> {
     if (!isValidSessionName(name)) throw new Error(`Usage: ${command} <thread-name> (letters, digits, dot, dash, underscore; 1–64 characters).`);
     if (this.busy) throw new Error("Finish the current request or write before changing threads.");
     if (command === "/switch" && this.pending.length) throw new Error("Resolve pending edits before switching.");
@@ -216,6 +235,7 @@ export class TuiChat {
         if (this.lastInput !== null) { this.totalInput += this.lastInput; this.inputTurns++; }
         if (this.lastOutput !== null) { this.totalOutput += this.lastOutput; this.outputTurns++; }
       }
+      return destination.session !== null;
     } finally { this.busy = false; }
   }
   get sessionStats(): TuiSessionStats {

@@ -1012,8 +1012,9 @@ $ ask /compact
   an explicit verb rather than something pruning does automatically.
 - **Files stay attached** — every ref from the compacted turns carries over, and
   is re-read from disk as usual.
-- **Lossy, so recoverable.** The pre-compaction thread is kept alongside as
-  `<id>.pre-compact.json`; `ask /new` removes both.
+- **Only model history is shortened.** The TUI can still display earlier turns
+  and summaries when reopening the thread. The latest pre-compaction snapshot
+  is also kept alongside as `<id>.pre-compact.json`.
 - **The summary is printed** so you can see what was kept, and the footer reports
   the before/after token count. If the summary is no smaller than the thread —
   which happens on short threads — it says so.

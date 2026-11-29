@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { createTestRenderer as createOpenTuiTestRenderer } from "@opentui/core/testing";
 import { BoxRenderable, TextRenderable, TextAttributes, parseColor, type ClipboardReadResult, type TextChunk, type Renderable } from "@opentui/core";
 import type { ChatClient, OneShotRequest } from "@codehaus-au/ask/internal/chat";
+import { appendTurn, applyCompaction, commitThread } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../../src/chat.ts";
 import { mountChatUI, SIDEBAR_MIN_WIDTH, SIDEBAR_MIN_COLUMNS, CHAT_MIN_COLUMNS } from "../../src/ui.ts";
 import { ASK_PALETTE, themePalette } from "../../src/themes.ts";
@@ -19,6 +20,26 @@ function popupRows(picker: BoxRenderable): TextRenderable {
   assert.ok(rows instanceof TextRenderable);
   return rows;
 }
+
+test("resuming a thread restores every History compacted divider in order", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-resume-compacted-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const key = { scope: cwd, name: "work", env };
+  const turn = (question: string, answer: string) => ({ ...key, question, answer, refs: [] });
+  const first = applyCompaction(appendTurn(null, turn("first question", "first reply")), "first summary");
+  const second = applyCompaction(appendTurn(first, turn("second question", "second reply")), "second summary");
+  await commitThread(key, second, null, "select");
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected completion"); } } } };
+  const chat = await TuiChat.launch(client, { cwd, env });
+  const setup = await createTestRenderer({ width: 110, height: 45 });
+  t.after(() => setup.dispose());
+  mountChatUI(setup.renderer, chat, "stub");
+  await setup.flush();
+  const frame = setup.captureCharFrame();
+  assert.equal(frame.match(/History compacted/g)?.length, 2);
+  assert.match(frame, /first reply[\s\S]*History compacted[\s\S]*first summary[\s\S]*second reply[\s\S]*History compacted[\s\S]*second summary/);
+});
 
 test("Up/Down recalls only active user prompts, restores the draft and never submits on recall", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-recall-"));

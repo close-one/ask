@@ -445,8 +445,14 @@ Safety rules:
   names any files already written. Review your diffs and keep backups/commits.
 
 This initial TUI supports updates to existing files only. Use `ask /create` for
-new files. The TUI starts temporary. `/sessions` lists saved threads in this
-repository. Enter `/switch` to browse them: **↑/↓** highlights a thread,
+new files. The TUI opens the same thread as an interactive `ask` invocation:
+`ASK_SESSION` if it names a thread, otherwise the project's selected thread or
+`default`. It creates the thread if needed, so `/rename` works immediately.
+Use `ask-tui --new` to create a separate empty saved thread, just like `/new`.
+It leaves the previous thread intact and takes precedence over `ASK_SESSION`.
+Use `ask-tui --no-session` or `ASK_SESSION=0` to start temporary instead.
+`--new` and `--no-session` cannot be combined.
+`/sessions` lists saved threads in this repository. Enter `/switch` to browse them: **↑/↓** highlights a thread,
 **Enter** opens it, and **Esc** closes the picker. Typing `/switch work`
 directly resumes the same thread as `ask --session work`, or creates it if new.
 Switch to an unused name to save a temporary conversation. To open an existing

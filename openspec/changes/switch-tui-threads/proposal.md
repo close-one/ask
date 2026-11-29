@@ -10,7 +10,7 @@ The CLI can resume a named conversation, but the TUI loses its history and conte
 - Add TUI `/rename <new-name>` so a user can give an existing saved thread a meaningful name without starting over. The new name is shared with the CLI.
 - Save and restore conversation turns and the current selection of files, folders, exclusions, and skills. Show the active thread and restored context before the next submission.
 - Add Bash-style prompt recall to the TUI input. Up recalls the user's previous prompt in the active thread; Down moves forward and restores the unfinished draft. Recall never submits a message.
-- Keep a plain TUI launch temporary. Naming a thread or creating one with `/new` opts into saving it. Keep piped CLI requests one-shot unless the user explicitly enables sessions.
+- Open a shared thread on a plain TUI launch, like the interactive CLI. Offer temporary TUI chats with `--no-session` or `ASK_SESSION=0`. Keep piped CLI requests one-shot unless the user explicitly enables sessions.
 - Never transfer pending edits, file snapshots, or approvals. Switching is local: it neither asks the model nor runs a command on the user's behalf.
 
 ## Capabilities

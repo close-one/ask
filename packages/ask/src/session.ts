@@ -17,6 +17,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { buildRequest, type BuildRequestOptions } from "./chat.ts";
 import { gitRoot } from "./git.ts";
 
 export const SESSION_VERSION = 2;
@@ -461,14 +462,15 @@ export function rememberFailedPrompt(session: Session, text: string): Session {
 }
 
 /** Keep recall positions aligned when either interface trims the oldest turns. */
-export function dropOldestTurns(session: Session, dropped: number): Session {
+export function dropOldestTurns(session: Session, dropped: number, keepTranscript = session.transcriptPrefix !== undefined): Session {
   if (!dropped) return session;
-  return { ...session, turns: session.turns.slice(dropped), ...(session.transcriptPrefix && {
-    transcriptPrefix: [...session.transcriptPrefix, ...session.turns.slice(0, dropped)],
-  }), ...(session.failedPrompts && {
-    failedPrompts: session.failedPrompts.filter(p => p.afterTurns >= dropped)
-      .map(p => ({ ...p, afterTurns: p.afterTurns - dropped })),
-  }) };
+  return { ...session, turns: session.turns.slice(dropped),
+    ...(keepTranscript && { transcriptPrefix: [...(session.transcriptPrefix ?? []), ...session.turns.slice(0, dropped)] }),
+    ...(session.failedPrompts && {
+      failedPrompts: session.failedPrompts.filter(p => p.afterTurns >= dropped)
+        .map(p => ({ ...p, afterTurns: p.afterTurns - dropped })),
+    }),
+  };
 }
 
 /** System prompt for `/compact`. Terse, factual, no invention. */
@@ -495,6 +497,11 @@ export function buildCompactionPrompt(session: Session): string {
   return `${parts.join("\n\n")}\n\nCompact the thread above into continuation notes.`;
 }
 
+export function buildCompactionRequest(session: Session, options: Omit<BuildRequestOptions, "prompt" | "system" | "history">) {
+  return buildRequest({ ...options, prompt: buildCompactionPrompt(session), system: COMPACT_SYSTEM,
+    maxTokens: options.maxTokens ?? 800 });
+}
+
 /**
  * Replace active model history with a summary while keeping the original turns
  * for transcript display and attached refs for future requests.
@@ -503,6 +510,7 @@ export function applyCompaction(
   session: Session,
   summary: string,
   now: Date = new Date(),
+  usage?: SessionTurn["usage"],
 ): Session {
   const timestamp = now.toISOString();
   return {
@@ -519,6 +527,7 @@ export function applyCompaction(
         answer: summary,
         summary: true,
         covers: session.turns.reduce((total, turn) => total + (turn.covers ?? 1), 0),
+        ...(usage && { usage }),
       },
     ],
   };

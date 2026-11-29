@@ -348,6 +348,7 @@ test("compaction replaces the thread but keeps every attached file", () => {
   const compacted = applyCompaction(thread, "- decided X\n- open: Y", new Date("2026-09-26T03:00:00.000Z"));
 
   assert.equal(compacted.turns.length, 1);
+  assert.deepEqual(compacted.transcriptPrefix, thread.turns);
   const turn = compacted.turns[0]!;
   assert.equal(turn.summary, true);
   assert.equal(turn.covers, 3);
@@ -371,6 +372,7 @@ test("compacting twice accumulates the covered count", () => {
     "second summary",
   );
   assert.equal(twice.turns[0]?.covers, 3, "2 covered + 1 new");
+  assert.deepEqual(twice.transcriptPrefix?.map(turn => turn.answer), ["a1", "a2", "first summary", "a3"]);
 });
 
 test("a summary is sent as a stated summary, not a fake exchange", () => {
@@ -378,10 +380,8 @@ test("a summary is sent as a stated summary, not a fake exchange", () => {
     session("/repo", [{ at: "1", question: "q1", refs: [], answer: "a1" }]),
     "- decided X",
   );
-  const withFollowUp: Session = {
-    ...compacted,
-    turns: [...compacted.turns, { at: "2", question: "q2", refs: [], answer: "a2" }],
-  };
+  const withFollowUp = appendTurn(compacted, { scope: compacted.scope, name: compacted.name, question: "q2", refs: [], answer: "a2" });
+  assert.deepEqual(withFollowUp.transcriptPrefix, compacted.transcriptPrefix);
 
   assert.deepEqual(sessionMessages(withFollowUp), [
     { role: "user", content: "<conversation-summary>\n- decided X\n</conversation-summary>" },

@@ -85,8 +85,7 @@ import {
   listSessions,
   resolveSessionName,
   commitThread, emptySession, readThread, scopedPath, sessionBackupPath,
-  buildCompactionPrompt,
-  COMPACT_SYSTEM,
+  buildCompactionRequest,
   DEFAULT_SESSION_MAX_TOKENS,
   DEFAULT_SESSION_TTL_MS,
   estimateTokens,
@@ -880,11 +879,9 @@ async function main(argv: string[]): Promise<number> {
     }
 
     const compactBaseURL = settings.endpoint.url;
-    const compactRequest = buildRequest({
-      prompt: buildCompactionPrompt(existing),
+    const compactRequest = buildCompactionRequest(existing, {
       model: settings.model ?? DEFAULT_MODEL,
-      system: COMPACT_SYSTEM,
-      maxTokens: settings.maxTokens ?? 800,
+      maxTokens: settings.maxTokens,
       temperature: settings.temperature,
       tokenField: tokenFieldOption(flag("token-field")),
       baseURL: compactBaseURL,
@@ -919,7 +916,7 @@ async function main(argv: string[]): Promise<number> {
 
     // Compaction is lossy, so keep the previous thread recoverable.
     const backup = sessionBackupPath(sessionKey);
-    const compacted = applyCompaction(existing, summary.text);
+    const compacted = applyCompaction(existing, summary.text, new Date(), summary.usage);
     await commitThread(sessionKey, compacted, revision, "compact");
 
     const after = sessionTokens(compacted);

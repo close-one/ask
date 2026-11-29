@@ -1,4 +1,4 @@
-// UI-independent chat controller. Only submit() can ask the model, exactly once.
+// UI-independent chat controller. Submit and explicit compaction each make one logical completion.
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { discoverSkills, filterSkills, loadSkill, renderSkills, resolveSkill, sk
 import { terminalField } from "@codehaus-au/ask/internal/terminal";
 import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/internal/refs";
 import {
-  commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
+  applyCompaction, buildCompactionRequest, commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
   dropOldestTurns, listSessions, readThread, rememberFailedPrompt, resolveSessionName, scopedPath, sessionMessages, sessionPrompts,
   renameThread as renameSavedThread, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
   type Session, type SessionTurn, type ThreadSelection,
@@ -172,9 +172,10 @@ export class TuiChat {
   }
   sessionReport(): string {
     const name = this.threadName;
-    const { input, output, reported, turns } = sessionUsage(this.record);
+    const turns = this.record.turns.length;
+    const { input, output, reported, turns: total } = sessionUsage({ ...this.record, turns: this.transcriptTurns });
     const updated = name ? this.record.updatedAt : this.record.turns.at(-1)?.at ?? this.record.updatedAt;
-    const partial = reported < turns ? ` (${reported}/${turns} turns reported)` : "";
+    const partial = reported < total ? ` (${reported}/${total} turns reported)` : "";
     return [
       `Thread: ${name === null ? "(temporary; not saved)" : terminalField(name)} · ${turns} ${turns === 1 ? "turn" : "turns"}`,
       `Scope: ${terminalField(this.scope)}`,
@@ -189,6 +190,36 @@ export class TuiChat {
   }
   switchThread(name: string) { return this.openThread("/switch", name); }
   newThread(name = `thread-${randomUUID().slice(-12)}`) { return this.openThread("/new", name); }
+
+  async compactThread(onStart?: () => void): Promise<SessionTurn> {
+    if (this.busy) throw new Error("A request or write is already in progress.");
+    if (this.pending.length) throw new Error("Resolve pending edits before compacting.");
+    if (!this.named || !this.revision) throw new Error("This chat is temporary. Use /switch <name> to save it before compacting.");
+    if (this.unsaved) throw new Error("This thread has unsaved changes. Use /switch with an unused name to keep them.");
+    if (!this.record.turns.length) throw new Error("No thread history to compact.");
+    if (this.record.turns.length === 1 && this.record.turns[0]?.summary) throw new Error("Thread is already a single summary; nothing to compact.");
+
+    this.busy = true;
+    try {
+      const existing = this.record;
+      const key = this.key(existing.name);
+      const revision = this.revision;
+      if ((await readThread(key)).revision !== revision) throw new Error("Thread changed in another process; reopen it before compacting.");
+      onStart?.();
+      const request = buildCompactionRequest(existing, {
+        model: this.options.model ?? DEFAULT_MODEL, maxTokens: this.options.maxTokens,
+        temperature: this.options.temperature, baseURL: this.options.baseURL, tokenField: this.options.tokenField,
+      });
+      const summary = await askOnce(this.client, request).catch(error => { throw requestError(error); });
+      if (summary.finishReason !== "stop") throw new Error("Compaction did not return a complete summary; the thread is unchanged.");
+      const compacted = applyCompaction(existing, summary.text, new Date(), summary.usage);
+      this.revision = await commitThread(key, compacted, revision, "compact");
+      this.record = compacted;
+      const turn = compacted.turns[0]!;
+      this.trackTurn(turn.usage);
+      return turn;
+    } finally { this.busy = false; }
+  }
 
   async renameThread(name: string): Promise<void> {
     if (!isValidSessionName(name)) throw new Error("Usage: /rename <new-name> (letters, digits, dot, dash, underscore; 1–64 characters).");
@@ -229,14 +260,15 @@ export class TuiChat {
         const file = next.selection?.skills.find(s => s.name === name)?.file;
         return { name, file: file ? path.resolve(this.scope, file) : null };
       });
-      for (const turn of next.turns) {
-        this.turns++;
-        this.lastInput = turn.usage?.input ?? null; this.lastOutput = turn.usage?.output ?? null;
-        if (this.lastInput !== null) { this.totalInput += this.lastInput; this.inputTurns++; }
-        if (this.lastOutput !== null) { this.totalOutput += this.lastOutput; this.outputTurns++; }
-      }
+      for (const turn of this.transcriptTurns) this.trackTurn(turn.usage);
       return destination.session !== null;
     } finally { this.busy = false; }
+  }
+  private trackTurn(usage: SessionTurn["usage"]) {
+    this.turns++;
+    this.lastInput = usage?.input ?? null; this.lastOutput = usage?.output ?? null;
+    if (this.lastInput !== null) { this.totalInput += this.lastInput; this.inputTurns++; }
+    if (this.lastOutput !== null) { this.totalOutput += this.lastOutput; this.outputTurns++; }
   }
   get sessionStats(): TuiSessionStats {
     return {
@@ -299,7 +331,7 @@ export class TuiChat {
       total -= weight(messages);
       dropped += messages.length;
     }
-    return { record: dropOldestTurns(this.record, start), dropped };
+    return { record: dropOldestTurns(this.record, start, true), dropped };
   }
 
   /** Pending proposals named by path (all when none are named). */
@@ -418,17 +450,12 @@ export class TuiChat {
       catch (error) {
         this.record = rememberFailedPrompt(this.record, text);
         // A provider's 401 message can echo the rejected key. Never display or store it.
-        const failure = error && typeof error === "object" && "status" in error && error.status === 401
-          ? new Error("401: The endpoint rejected your API credentials. Check the API key and endpoint, then restart ask-tui.") : error;
+        const failure = requestError(error);
         try { await this.persist(); }
         catch (saveError) { throw new Error(`${String(failure)}. Prompt available in this chat but not saved: ${String(saveError)}`); }
         throw failure;
       }
-      this.turns++;
-      this.lastInput = result.usage.input;
-      this.lastOutput = result.usage.output;
-      if (result.usage.input !== null) { this.totalInput += result.usage.input; this.inputTurns++; }
-      if (result.usage.output !== null) { this.totalOutput += result.usage.output; this.outputTurns++; }
+      this.trackTurn(result.usage);
       this.record = { ...record, turns: [...record.turns, { at: new Date().toISOString(),
         question: unescapeMentions(text), prompt: text, refs: [], answer: result.text, usage: result.usage }] };
       let saveError: string | undefined;
@@ -599,4 +626,9 @@ export class TuiChat {
     this.files = [];
     this.excludedFiles.clear();
   }
+}
+
+function requestError(error: unknown): unknown {
+  return error && typeof error === "object" && "status" in error && error.status === 401
+    ? new Error("401: The endpoint rejected your API credentials. Check the API key and endpoint, then restart ask-tui.") : error;
 }

@@ -36,7 +36,7 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
     verticalScrollbarOptions: { paddingLeft: 2 }, // Reserve the gap only while the scrollbar is visible.
   });
   main.add(transcript);
-  const status = new TextRenderable(renderer, { content: "Ready · /help for commands", fg: "#9baac1", height: 1, flexShrink: 0, wrapMode: "none" });
+  const status = new TextRenderable(renderer, { id: "chat-status", content: "Ready · /help for commands", fg: "#9baac1", height: 1, flexShrink: 0, wrapMode: "none" });
   main.add(status);
   const composer = new BoxRenderable(renderer, { height: COMPOSER_ROWS, flexDirection: "column", flexShrink: 0, overflow: "visible" });
   const composerFooter = new BoxRenderable(renderer, { flexDirection: "column", flexShrink: 0, gap: 0, overflow: "visible" });

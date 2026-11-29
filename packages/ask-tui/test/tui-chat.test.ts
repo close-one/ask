@@ -11,7 +11,10 @@ import { chatRefs, TuiChat } from "../src/chat.ts";
 import { mentionCandidates } from "@codehaus-au/ask/internal/refs";
 import { MAX_SKILL_BYTES, SkillResolutionError } from "@codehaus-au/ask/internal/skills";
 import { collectContext } from "@codehaus-au/ask/internal/context";
-import { DEFAULT_SESSION_MAX_TOKENS, estimateTokens, readCurrentSession, sessionPath } from "@codehaus-au/ask/internal/session";
+import {
+  buildCompactionRequest, commitThread, DEFAULT_SESSION_MAX_TOKENS, estimateTokens, readCurrentSession,
+  readThread, sessionBackupPath, sessionPath,
+} from "@codehaus-au/ask/internal/session";
 import { dispatchCommand } from "../src/commands.ts";
 
 function block(target: string, search: string, replacement: string) {
@@ -44,7 +47,7 @@ test("/session inspects temporary and saved threads without requests or writes",
     const unexpected = () => assert.fail("/session must only display a report");
     assert.equal(await dispatchCommand("/session", chat, {
       addText(text) { output = text; }, quit: unexpected, clear: unexpected, review: unexpected,
-      copy: unexpected, openManager: unexpected, rejected: unexpected, applied: unexpected,
+      copy: unexpected, openManager: unexpected, rejected: unexpected, applied: unexpected, compacted: unexpected,
     }), "handled");
     return output;
   }
@@ -67,6 +70,83 @@ test("/session inspects temporary and saved threads without requests or writes",
   assert.doesNotMatch(saved + temporary, /a private question|a private answer/);
   assert.equal(await readFile(file, "utf8"), before);
   assert.equal(requests.length, 1);
+});
+
+test("/compact appends a marker, backs up the thread, and keeps old turns out of model context", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-compact-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const key = { scope: cwd, env: { ASK_STATE_DIR: path.join(cwd, "state") }, name: "work" };
+  const options = { cwd, env: key.env, model: "test-model" };
+  const { client, requests } = clientWith([
+    { text: "first answer" }, { text: "first summary" }, { text: "next answer" }, { text: "second summary" },
+  ]);
+  const chat = new TuiChat(client, options);
+  await assert.rejects(chat.compactThread(), /temporary/);
+  await chat.newThread(key.name);
+  await assert.rejects(chat.compactThread(), /No thread history/);
+  await writeFile(path.join(cwd, "keep.ts"), "const unneededForSummary = true;");
+  await chat.attach("keep.ts");
+  await chat.submit("original question");
+  const previous = (await readThread(key)).session!;
+  const before = await readFile(sessionPath(key), "utf8");
+  const output: string[] = [];
+  const unexpected = () => assert.fail("/compact must append without clearing or replaying the transcript");
+  assert.equal(await dispatchCommand("/compact", chat, {
+    compacted(summary) { output.push(summary); }, compacting() { output.push("started"); }, addText: unexpected,
+    quit: unexpected, clear: unexpected, review: unexpected, copy: unexpected, openManager: unexpected,
+    rejected: unexpected, applied: unexpected, restored: unexpected,
+  }), "handled");
+  assert.equal(output[0], "started");
+  assert.deepEqual(output, ["started", "first summary"]);
+  assert.deepEqual(requests[1], buildCompactionRequest(previous, { model: options.model }));
+  assert.doesNotMatch(JSON.stringify(requests[1]), /unneededForSummary/);
+  assert.equal(await readFile(sessionBackupPath(key), "utf8"), before);
+  assert.deepEqual(chat.attachmentPaths, ["keep.ts"]);
+  assert.deepEqual(chat.savedTurns.map(turn => turn.answer), ["first summary"]);
+  await assert.rejects(chat.compactThread(), /already a single summary/);
+
+  await chat.submit("follow-up question");
+  assert.match(JSON.stringify(requests[2]), /first summary/);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /original question|first answer/);
+  await chat.compactThread();
+  assert.match(JSON.stringify(requests[3]), /first summary/);
+  assert.doesNotMatch(JSON.stringify(requests[3]), /original question|first answer/);
+  assert.equal(requests.length, 4);
+  const reopened = new TuiChat(client, options);
+  await reopened.switchThread(key.name);
+  assert.deepEqual(reopened.transcriptTurns.map(turn => [turn.answer, Boolean(turn.summary)]), [
+    ["first answer", false], ["first summary", true], ["next answer", false], ["second summary", true],
+  ]);
+  await reopened.clearConversation();
+  assert.deepEqual(reopened.transcriptTurns, []);
+  await assert.rejects(readFile(sessionBackupPath(key)), { code: "ENOENT" });
+});
+
+test("failed or stale compaction leaves the transcript intact and does not create a backup", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-compact-failure-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const key = { scope: cwd, env: { ASK_STATE_DIR: path.join(cwd, "state") }, name: "work" };
+  const { client, requests } = clientWith([
+    { text: "answer" }, { text: "cut off", reason: "length" }, { text: "stale summary" },
+  ]);
+  const chat = new TuiChat(client, { cwd, env: key.env });
+  await chat.newThread(key.name);
+  await chat.submit("question");
+  const before = await readThread(key);
+  await assert.rejects(chat.compactThread(), /complete summary/);
+  assert.deepEqual(await readThread(key), before);
+
+  const create = client.chat.completions.create;
+  t.mock.method(client.chat.completions, "create", async (request: OneShotRequest) => {
+    await commitThread(key, { ...before.session!, updatedAt: "2026-11-22T00:00:00.000Z" }, before.revision);
+    return create(request);
+  });
+  await assert.rejects(chat.compactThread(), /changed in another process/);
+  await assert.rejects(chat.compactThread(), /changed in another process/);
+  assert.equal(requests.length, 3, "the second stale attempt is blocked before calling the provider");
+  assert.deepEqual(chat.transcriptTurns, before.session!.turns);
+  assert.deepEqual((await readThread(key)).session?.turns, before.session!.turns);
+  await assert.rejects(readFile(sessionBackupPath(key)), { code: "ENOENT" });
 });
 
 test("response commands are inert and /apply only writes reviewed files, without subprocesses or follow-ups", async (t) => {
@@ -102,7 +182,7 @@ test("response commands are inert and /apply only writes reviewed files, without
       const applied: string[] = [];
       const actions = {
         quit() { assert.fail("model response must not quit"); }, clear() { assert.fail("must not clear"); },
-        review(paths: readonly string[]) { chat.review(paths); }, copy() {}, addText() {}, openManager() {}, rejected() {},
+        review(paths: readonly string[]) { chat.review(paths); }, copy() {}, addText() {}, openManager() {}, rejected() {}, compacted() {},
         applied(paths: readonly string[]) { applied.push(...paths); },
       };
       await assert.rejects(dispatchCommand("/apply", chat, actions), /Use \/review/);

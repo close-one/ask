@@ -6,6 +6,7 @@ import type { Token } from "marked";
 import { sanitizeForTerminal, terminalField } from "@codehaus-au/ask/internal/terminal";
 import type { UpdateView } from "@codehaus-au/ask/internal/config";
 import type { TuiTheme } from "./theme.ts";
+import { ASK_PALETTE } from "./themes.ts";
 import { parseUpdateRegions, type UpdateRegion, type UpdateSummary } from "./updates.ts";
 import { createUpdatePanel, type UpdateAction, type UpdateReview } from "./update-panel.ts";
 import { COMPOSER_PADDING } from "./layout.ts";
@@ -44,6 +45,26 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     transcript.add(new TextRenderable(renderer, {
       id: `message-${serial++}`, content: sanitizeForTerminal(content), fg: color, width: "100%", flexShrink: 0, selectable: true,
     }));
+  }
+
+  function addCompaction(summary: string) {
+    const marker = new BoxRenderable(renderer, {
+      id: `compaction-${serial++}`, width: "100%", flexDirection: "column", flexShrink: 0,
+    });
+    const heading = new BoxRenderable(renderer, {
+      width: "100%", flexDirection: "column", flexShrink: 0,
+      border: ["bottom"], borderStyle: "heavy", borderColor: ASK_PALETTE.accent,
+    });
+    heading.add(new TextRenderable(renderer, {
+      content: new StyledText([bold("History compacted")]), fg: ASK_PALETTE.accent,
+      width: "100%", flexShrink: 0, selectable: true,
+    }));
+    marker.add(heading);
+    marker.add(new TextRenderable(renderer, {
+      content: `Earlier turns stay visible above. The model continues from this summary:\n${sanitizeForTerminal(summary)}`,
+      fg: ASK_PALETTE.muted, width: "100%", flexShrink: 0, selectable: true,
+    }));
+    transcript.add(marker);
   }
 
   function cap(id: string, glyph: string) {
@@ -163,7 +184,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
   }
 
   return {
-    addText, addUserMessage, addAnswer, proposals, review, clear,
+    addText, addCompaction, addUserMessage, addAnswer, proposals, review, clear,
     rejected(paths: readonly string[]) {
       for (const path of paths) for (const panel of updatePanels.get(path) ?? []) panel.reject();
     },

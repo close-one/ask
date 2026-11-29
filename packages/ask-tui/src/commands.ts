@@ -16,6 +16,7 @@ Transient failures may retry the same request up to twice, without model-driven 
 /theme [name]  choose a theme; it is saved as your default in tui.json
 /switch  choose a saved thread    /switch <name>  save or resume by name    /sessions  list threads
 /session  show details for the current thread
+/compact  summarize model history and keep the full transcript visible
 /clear  clear conversation and pending edits; keep attachments and skills
 /new [name]  create an empty saved thread    /rename <new-name>  rename this saved thread
 /help    /quit
@@ -28,7 +29,6 @@ Tab also selects a mention · Esc closes picker · Shift+drag uses native termin
 PageUp/PageDown scroll. Up/Down recall your prompts. Unnamed chats are temporary.
 Updates only: use the existing ask /create command for new files.`;
 
-/** Local command dispatch never initiates a model request. */
 /** Whitespace-separated paths; quote a path containing spaces. */
 export function commandPaths(text: string): string[] {
   return [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3]!);
@@ -40,10 +40,13 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   rejected(paths: readonly string[]): void;
   applied(paths: readonly string[]): void;
   restored?(): void;
+  compacting?(): void;
+  compacted(summary: string): void;
 }): Promise<"handled" | "return" | "prompt"> {
   if (text === "/quit" || text === "/exit") { actions.quit(); return "return"; }
   if (text === "/help") actions.addText(TUI_HELP);
   else if (text === "/session") actions.addText(chat.sessionReport());
+  else if (text === "/compact") actions.compacted((await chat.compactThread(actions.compacting)).answer);
   else if (text === "/sessions") actions.addText(await chat.threads());
   else if (text === "/switch") actions.openManager("switch");
   else if (/^\/switch(?:\s|$)/.test(text)) {

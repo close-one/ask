@@ -1,9 +1,9 @@
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import { bold, fg, StyledText, type CliRenderer, type KeyEvent } from "@opentui/core";
 import { terminalField } from "@codehaus-au/ask/internal/terminal";
 import type { UpdateView } from "@codehaus-au/ask/internal/config";
 import { SkillResolutionError } from "@codehaus-au/ask/internal/skills";
 import { TuiChat } from "./chat.ts";
-import { themeModes, type ThemeMode } from "./themes.ts";
+import { ASK_PALETTE, themeModes, type ThemeMode } from "./themes.ts";
 import { TuiTheme } from "./theme.ts";
 import { createChatLayout } from "./layout.ts";
 import { createTranscript } from "./transcript.ts";
@@ -54,6 +54,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     if (state.alive) layout.refreshSummary(chat.sessionStats, chat.activeSkillNames, chat.pendingCount, chat.threadName);
   }
   function addText(content: string, color?: string) { if (state.alive) view.addText(content, color); }
+  function addCompaction(summary: string) { if (state.alive) view.addCompaction(summary); }
   // A confirmed theme choice (not a preview) becomes the default, one save at a time.
   let saving: Promise<void> = Promise.resolve();
   function themeChosen(name: string, mode: ThemeMode) {
@@ -121,19 +122,22 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
         quit: () => renderer.destroy(), clear: () => { generation++; if (state.alive) view.clear(); }, review, rejected: view.rejected,
         restored: () => {
           if (!state.alive) return;
-          for (const turn of chat.savedTurns) {
+          for (const turn of chat.transcriptTurns) {
             if (!turn.summary) view.addUserMessage(turn.prompt ?? turn.question);
-            view.addText(`${turn.summary ? "Summary: " : ""}${turn.answer}`);
+            if (turn.summary) addCompaction(turn.answer); else view.addText(turn.answer);
             for (const note of turn.decisions ?? []) view.addText(note);
           }
         },
+        compacting: () => {
+          if (state.alive) status.content = new StyledText([fg(ASK_PALETTE.accent)(bold("Compacting thread…"))]);
+        },
+        compacted: addCompaction,
         applied: (paths) => { if (state.alive) view.applied(paths); }, copy: clipboard.copyText,
         addText, openManager: (mode, query) => completion!.openManager(mode, query),
       });
       if (command === "return" || !state.alive) return;
       if (command === "prompt") {
         view.addUserMessage(text); status.content = `Waiting for ${terminalField(model)}…`;
-        // Only a model request shows the waiting timer; local commands do not.
         const started = Date.now();
         timer = setInterval(() => {
           if (state.alive) status.content = `Waiting for ${terminalField(model)}… ${((Date.now() - started) / 1000).toFixed(1)}s · no automatic follow-up`;

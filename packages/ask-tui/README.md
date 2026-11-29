@@ -459,6 +459,14 @@ last update, turn count, estimated history size, token usage, storage path,
 attachments and skills. Temporary chats are marked as not saved. The command
 doesn't call the model or repeat the conversation shown in the transcript.
 
+Use `/compact` on a saved thread to make one model request that summarizes its
+active history. The TUI appends a **History compacted** divider and the summary
+without removing earlier messages, even when you reopen the thread. Future
+requests use the summary instead of the earlier turns. Attachments and skills
+stay selected, and the original thread is backed up alongside it as
+`.pre-compact.json`. Save temporary chats with `/switch <name>` first and
+resolve any pending edits before compacting.
+
 With the composer focused, press **Up** for your last prompt, then older prompts
 from this thread. **Down** moves forward and restores your original draft.
 Prompts rejected by the provider (including HTTP 401) are also recallable.

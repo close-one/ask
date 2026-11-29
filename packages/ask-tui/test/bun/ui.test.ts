@@ -214,6 +214,63 @@ test("/new creates a selectable empty thread before the first message and never 
   assert.equal(calls, 0);
 });
 
+test("/compact appends a visible boundary without replacing earlier messages, including after reopening", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-compact-ui-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  let started!: () => void;
+  let finish!: () => void;
+  const requestStarted = new Promise<void>(resolve => { started = resolve; });
+  const releaseRequest = new Promise<void>(resolve => { finish = resolve; });
+  let calls = 0;
+  const client: ChatClient = { chat: { completions: { async create() {
+    if (++calls === 2) { started(); await releaseRequest; }
+    return { id: "mock", created: 0, model: "stub", object: "chat.completion", choices: [{
+      index: 0, finish_reason: "stop", logprobs: null, message: { role: "assistant", refusal: null,
+        content: calls === 1 ? "original answer" : "compacted notes" },
+    }] };
+  } } } };
+  const chat = new TuiChat(client, { cwd, env: { ASK_STATE_DIR: path.join(cwd, "state") } });
+  const setup = await createTestRenderer({ width: 110, height: 38, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "stub");
+  const command = async (text: string) => {
+    ui.input.setText(text); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+    await waitUntilIdle(ui); await setup.flush();
+  };
+  await command("/new work");
+  await command("original question");
+  const earlier = [...ui.transcript.getChildren()];
+  ui.input.setText("/compact"); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+  try {
+    await requestStarted;
+    await setup.flush();
+    const status = setup.renderer.root.findDescendantById("chat-status");
+    assert.ok(status instanceof TextRenderable);
+    assert.equal(status.plainText, "Compacting thread…");
+    assert.ok(status.chunks[0]?.fg?.equals(parseColor(ASK_PALETTE.accent)));
+    assert.ok((status.chunks[0]?.attributes ?? 0) & TextAttributes.BOLD);
+  } finally { finish(); }
+  await waitUntilIdle(ui); await setup.flush();
+  assert.ok(earlier.every((node, i) => ui.transcript.getChildren()[i] === node && !node.isDestroyed));
+  function checkBoundary() {
+    const marker = ui.transcript.getChildren().find(node => node.id.startsWith("compaction-"));
+    assert.ok(marker instanceof BoxRenderable);
+    const [heading, summary] = marker.getChildren();
+    assert.ok(heading instanceof BoxRenderable);
+    const [title] = heading.getChildren();
+    assert.ok(title instanceof TextRenderable && summary instanceof TextRenderable);
+    assert.ok(heading.borderColor.equals(parseColor(ASK_PALETTE.accent)));
+    assert.ok(title.fg.equals(parseColor(ASK_PALETTE.accent)));
+    assert.ok(!title.fg.equals(summary.fg));
+    assert.match(setup.captureCharFrame(), /original question[\s\S]*original answer[\s\S]*History compacted[^\n]*\n[^\n]*━{50,}[\s\S]*compacted notes/);
+  }
+  checkBoundary();
+  await command("/new other");
+  await command("/switch work");
+  checkBoundary();
+  assert.equal(calls, 2);
+});
+
 test("/new → /rename → /switch lists the same empty thread under its new name only", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-rename-picker-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

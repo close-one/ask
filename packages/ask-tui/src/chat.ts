@@ -11,7 +11,7 @@ import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/inte
 import {
   commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
   dropOldestTurns, listSessions, readThread, rememberFailedPrompt, scopedPath, sessionMessages, sessionPrompts,
-  renameThread as renameSavedThread, sessionRefs, sessionSkills,
+  renameThread as renameSavedThread, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
   type Session, type SessionTurn, type ThreadSelection,
 } from "@codehaus-au/ask/internal/session";
 import { chatRefs } from "./mentions.ts";
@@ -150,6 +150,23 @@ export class TuiChat {
     return [`Active: ${terminalField(this.threadName ?? "(temporary)")}`,
       ...(!names.length ? ["No saved threads in this project. Use /switch <name> to save one."] : []),
       ...names.map(t => `${t.name === this.threadName ? "*" : " "} ${terminalField(t.name)} (${t.turns} ${t.turns === 1 ? "turn" : "turns"})`)].join("\n");
+  }
+  sessionReport(): string {
+    const name = this.threadName;
+    const { input, output, reported, turns } = sessionUsage(this.record);
+    const updated = name ? this.record.updatedAt : this.record.turns.at(-1)?.at ?? this.record.updatedAt;
+    const partial = reported < turns ? ` (${reported}/${turns} turns reported)` : "";
+    return [
+      `Thread: ${name === null ? "(temporary; not saved)" : terminalField(name)} · ${turns} ${turns === 1 ? "turn" : "turns"}`,
+      `Scope: ${terminalField(this.scope)}`,
+      `Updated: ${terminalField(updated)}`,
+      `History: ~${sessionTokens(this.record)} tokens`,
+      `Spent: ${input} in / ${output} out${partial}`,
+      `File: ${name === null ? "(not stored)" : terminalField(sessionPath(this.key(name)))}`,
+      ...(this.unsaved ? ["This thread has unsaved changes; these stats describe the current chat."] : []),
+      `Attachments: ${this.attachmentPaths.map(ref => `@${terminalField(ref)}`).join(" ") || "none"}`,
+      `Skills: ${this.activeSkillNames.map(terminalField).join(", ") || "none"}`,
+    ].join("\n");
   }
   switchThread(name: string) { return this.openThread("/switch", name); }
   newThread(name = `thread-${randomUUID().slice(-12)}`) { return this.openThread("/new", name); }

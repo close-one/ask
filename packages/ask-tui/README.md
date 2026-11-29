@@ -454,6 +454,11 @@ thread instead, first save or discard nonempty temporary work. After selection,
 turns and context changes are saved locally; old answers have no Apply controls.
 Switches cannot apply pending edits: resolve them before switching.
 
+Use `/session` for a read-only report on the current thread: its name, scope,
+last update, turn count, estimated history size, token usage, storage path,
+attachments and skills. Temporary chats are marked as not saved. The command
+doesn't call the model or repeat the conversation shown in the transcript.
+
 With the composer focused, press **Up** for your last prompt, then older prompts
 from this thread. **Down** moves forward and restores your original draft.
 Prompts rejected by the provider (including HTTP 401) are also recallable.

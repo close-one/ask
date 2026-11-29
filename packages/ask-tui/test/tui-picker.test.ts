@@ -22,6 +22,8 @@ test("command completion searches names and descriptions, case-insensitively", (
   assert.equal(filterPopupItems(commands, "skil")[0]?.value, "/skill");
   assert.equal(filterPopupItems(commands, "skill")[0]?.value, "/skill");
   assert.equal(filterPopupItems(commands, "skills")[0]?.value, "/skills");
+  assert.equal(filterPopupItems(commands, "session")[0]?.value, "/session");
+  assert.equal(filterPopupItems(commands, "sessions")[0]?.value, "/sessions");
   assert.deepEqual(filterPopupItems(commands, "REMOVE SKILL").map((item) => item.value), ["/unskill"]);
   assert.deepEqual(filterPopupItems(commands, "clipboard").map((item) => item.value), ["/copy"]);
   assert.deepEqual(filterPopupItems(commands, "definitely-not-a-command"), []);

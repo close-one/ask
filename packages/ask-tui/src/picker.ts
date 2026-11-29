@@ -13,6 +13,7 @@ export const SLASH_COMMANDS = [
   { value: "/theme", description: "Choose a color theme (saved as your default)" },
   { value: "/clear", description: "Clear conversation and pending edits; keep attachments and skills" },
   { value: "/new", description: "Create an empty saved thread (optional name)" },
+  { value: "/session", description: "Show details for the current thread" },
   { value: "/sessions", description: "List saved threads for this project" },
   { value: "/switch", description: "Choose a saved thread or enter a new name" },
   { value: "/rename", description: "Rename this saved thread" },

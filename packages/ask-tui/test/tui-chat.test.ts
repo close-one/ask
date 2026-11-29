@@ -11,7 +11,7 @@ import { chatRefs, TuiChat } from "../src/chat.ts";
 import { mentionCandidates } from "@codehaus-au/ask/internal/refs";
 import { MAX_SKILL_BYTES, SkillResolutionError } from "@codehaus-au/ask/internal/skills";
 import { collectContext } from "@codehaus-au/ask/internal/context";
-import { DEFAULT_SESSION_MAX_TOKENS, estimateTokens, readCurrentSession } from "@codehaus-au/ask/internal/session";
+import { DEFAULT_SESSION_MAX_TOKENS, estimateTokens, readCurrentSession, sessionPath } from "@codehaus-au/ask/internal/session";
 import { dispatchCommand } from "../src/commands.ts";
 
 function block(target: string, search: string, replacement: string) {
@@ -32,6 +32,42 @@ function clientWith(answers: { text: string; reason?: string; usage?: { prompt_t
   } } } };
   return { client, requests };
 }
+
+test("/session inspects temporary and saved threads without requests or writes", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-session-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const { client, requests } = clientWith([{ text: "a private answer", usage: { prompt_tokens: 17, completion_tokens: 3 } }]);
+  const chat = new TuiChat(client, { cwd, env });
+  async function report() {
+    let output = "";
+    const unexpected = () => assert.fail("/session must only display a report");
+    assert.equal(await dispatchCommand("/session", chat, {
+      addText(text) { output = text; }, quit: unexpected, clear: unexpected, review: unexpected,
+      copy: unexpected, openManager: unexpected, rejected: unexpected, applied: unexpected,
+    }), "handled");
+    return output;
+  }
+
+  await chat.submit("a private question");
+  const temporary = await report();
+  assert.match(temporary, /Thread: \(temporary; not saved\) · 1 turn/);
+  assert.match(temporary, /File: \(not stored\)/);
+  assert.equal(await readCurrentSession(cwd, env), null);
+
+  await chat.switchThread("work");
+  const file = sessionPath({ scope: cwd, env, name: "work" });
+  const before = await readFile(file, "utf8");
+  const saved = await report();
+  assert.match(saved, /Thread: work · 1 turn/);
+  assert.match(saved, /Updated: \d{4}-\d{2}-\d{2}T/);
+  assert.match(saved, /History: ~[1-9]\d* tokens/);
+  assert.match(saved, /Spent: 17 in \/ 3 out/);
+  assert.ok(saved.includes(`File: ${file}`));
+  assert.doesNotMatch(saved + temporary, /a private question|a private answer/);
+  assert.equal(await readFile(file, "utf8"), before);
+  assert.equal(requests.length, 1);
+});
 
 test("response commands are inert and /apply only writes reviewed files, without subprocesses or follow-ups", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-inert-commands-"));

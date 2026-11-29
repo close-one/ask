@@ -11,7 +11,7 @@ import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/inte
 import {
   applyCompaction, buildCompactionRequest, commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
   dropOldestTurns, listSessions, readThread, rememberFailedPrompt, resolveSessionName, scopedPath, sessionMessages, sessionPrompts,
-  renameThread as renameSavedThread, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
+  renameThread as renameSavedThread, resetSession, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
   type Session, type SessionTurn, type ThreadSelection,
 } from "@codehaus-au/ask/internal/session";
 import { chatRefs } from "./mentions.ts";
@@ -190,6 +190,29 @@ export class TuiChat {
   }
   switchThread(name: string) { return this.openThread("/switch", name); }
   newThread(name = `thread-${randomUUID().slice(-12)}`) { return this.openThread("/new", name); }
+
+  async resetThread(name: string | null = this.threadName): Promise<{ current: boolean; startError?: string }> {
+    if (name !== null && !isValidSessionName(name)) throw new Error("Usage: /reset [thread-name] (letters, digits, dot, dash, underscore; 1–64 characters).");
+    if (this.busy) throw new Error("Finish the current request or write before resetting a thread.");
+    const current = name === this.threadName;
+    if (name === null && !current) throw new Error("There is no current temporary chat to reset.");
+    this.busy = true;
+    try {
+      if (name !== null && !await resetSession(this.key(name), current ? this.revision : undefined)) {
+        throw new Error(`No saved thread named ${name}.`);
+      }
+      if (!current) return { current };
+      this.resetMemory();
+      this.named = false; this.revision = null; this.unsaved = false;
+    } finally { this.busy = false; }
+    try {
+      await this.newThread();
+      return { current };
+    } catch (error) {
+      // The old history is already gone. Keep the empty temporary chat usable.
+      return { current, startError: error instanceof Error ? error.message : String(error) };
+    }
+  }
 
   async compactThread(onStart?: () => void): Promise<SessionTurn> {
     if (this.busy) throw new Error("A request or write is already in progress.");

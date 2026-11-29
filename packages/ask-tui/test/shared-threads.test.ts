@@ -7,8 +7,59 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { createClient, type OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { appendTurn, applyCompaction, commitThread, readCurrentSession, readThread, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../src/chat.ts";
+import { dispatchCommand } from "../src/commands.ts";
+
+test("/reset deletes exact saved threads and replaces the current thread only", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-reset-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const work = { scope: cwd, name: "work", env };
+  const other = { ...work, name: "workshop" };
+  async function compact(key: typeof work, select: boolean) {
+    const thread = appendTurn(null, { ...key, question: "question", answer: "reply", refs: [] });
+    const revision = await commitThread(key, thread, null, select ? "select" : undefined);
+    await commitThread(key, applyCompaction(thread, "summary"), revision, "compact");
+    await stat(sessionBackupPath(key));
+  }
+  await compact(work, true);
+  await compact(other, false);
+  const chat = await TuiChat.launch(createClient({ apiKey: "test" }), { cwd, env });
+  let clears = 0;
+  const opened: string[] = [];
+  const command = (text: string) => dispatchCommand(text, chat, {
+    clear: () => { clears++; }, openManager: mode => { opened.push(mode); },
+    quit() {}, review() {}, copy() {}, addText() {}, rejected() {}, applied() {}, compacted() {},
+  });
+  await command("/reset");
+  assert.deepEqual(opened, ["reset"]);
+  await assert.rejects(command("/reset works"), /No saved thread named works/);
+  assert.ok((await readThread(other)).session);
+  const active = await readThread(work);
+  await command("/reset workshop");
+  assert.equal((await readThread(other)).session, null);
+  await assert.rejects(stat(sessionBackupPath(other)), { code: "ENOENT" });
+  assert.deepEqual(await readThread(work), active);
+  assert.equal(await readCurrentSession(cwd, env), "work");
+  assert.equal(clears, 0);
+
+  // Do not delete a more recent revision than the one displayed in the TUI.
+  const updated = appendTurn(active.session, { ...work, question: "newer", answer: "from CLI", refs: [] });
+  await commitThread(work, updated, active.revision);
+  await assert.rejects(command("/reset work"), /changed in another process/);
+  assert.deepEqual((await readThread(work)).session?.turns, updated.turns);
+  await chat.switchThread("work");
+  await command("/reset work");
+  assert.equal(clears, 1);
+  assert.equal((await readThread(work)).session, null);
+  await assert.rejects(stat(sessionBackupPath(work)), { code: "ENOENT" });
+  const fresh = chat.threadName;
+  assert.ok(fresh && fresh !== "work");
+  assert.equal(await readCurrentSession(cwd, env), fresh);
+  assert.deepEqual(chat.transcriptTurns, []);
+  assert.deepEqual((await readThread({ ...work, name: fresh })).session?.turns, []);
+});
 
 test("TUI launch uses the shared default thread unless sessions are disabled", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-"));

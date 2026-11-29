@@ -12,6 +12,7 @@ export const SLASH_COMMANDS = [
   { value: "/copy", description: "Copy the last answer to the clipboard as Markdown" },
   { value: "/theme", description: "Choose a color theme (saved as your default)" },
   { value: "/clear", description: "Clear conversation and pending edits; keep attachments and skills" },
+  { value: "/reset", description: "Permanently delete a saved thread and its history" },
   { value: "/new", description: "Create an empty saved thread (optional name)" },
   { value: "/session", description: "Show details for the current thread" },
   { value: "/compact", description: "Summarize model history without clearing the transcript" },
@@ -22,6 +23,9 @@ export const SLASH_COMMANDS = [
   { value: "/quit", description: "Exit the TUI" },
   { value: "/exit", description: "Exit the TUI (alias of /quit)" },
 ] as const;
+
+// Parentheses cannot occur in saved thread names.
+export const TEMPORARY_RESET_TARGET = "(temporary)";
 
 export type PopupKind = "mention" | "command" | "skill" | "attach" | "detach" | "unskill" | "restore" | "open-skills" | "open-files" | "theme" | "thread";
 export interface PopupItem {

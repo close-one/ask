@@ -198,6 +198,41 @@ test("/switch browses saved project threads, cancels locally, and accepts an exa
   assert.equal(calls, 0);
 });
 
+test("/reset highlights the current thread, cancels with Esc, and deletes only the chosen thread", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-picker-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected request"); } } } };
+  const chat = new TuiChat(client, { cwd, env });
+  await chat.newThread("work");
+  await new TuiChat(client, { cwd, env }).newThread("workshop");
+  const setup = await createTestRenderer({ width: 110, height: 38, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "stub");
+  const enter = async () => { setup.mockInput.pressEnter(); await waitUntilIdle(ui); await setup.flush(); };
+  const command = async (text: string) => { ui.input.setText(text); ui.input.gotoBufferEnd(); await enter(); };
+  const names = async () => (await chat.listThreads()).map(thread => thread.name).sort();
+  await command("/reset");
+  assert.ok(ui.picker.visible);
+  assert.match(popupRows(ui.picker).chunks.map(c => c.text).join(""), /› work\s+0 turns · current/);
+  assert.deepEqual(await names(), ["work", "workshop"]);
+  setup.mockInput.pressEscape(); await setup.flush();
+  assert.equal(ui.picker.visible, false);
+  assert.deepEqual(await names(), ["work", "workshop"]);
+
+  await command("/reset works");
+  assert.deepEqual(await names(), ["work", "workshop"], "a typed prefix never deletes a longer name");
+  await command("/reset");
+  setup.mockInput.pressArrow("down");
+  await enter();
+  assert.equal(chat.threadName, "work");
+  assert.deepEqual(await names(), ["work"]);
+
+  await command("/reset"); await enter();
+  assert.match(chat.threadName ?? "", /^thread-/);
+  assert.deepEqual(await names(), [chat.threadName]);
+});
+
 test("/new creates a selectable empty thread before the first message and never overwrites another thread", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-new-thread-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

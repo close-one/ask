@@ -460,6 +460,13 @@ thread instead, first save or discard nonempty temporary work. After selection,
 turns and context changes are saved locally; old answers have no Apply controls.
 Switches cannot apply pending edits: resolve them before switching.
 
+Use `/reset` to open a thread picker with the current chat highlighted. Press
+**Enter** to permanently delete the selected thread and its pre-compaction backup,
+or **Esc** to cancel. `/reset <name>` deletes that exact saved thread without
+opening the picker. Resetting the current chat discards its pending edits and
+starts a new empty saved thread; resetting another thread leaves this chat alone.
+Use `/clear` to keep the current thread and its attachments and skills.
+
 Use `/session` for a read-only report on the current thread: its name, scope,
 last update, turn count, estimated history size, token usage, storage path,
 attachments and skills. Temporary chats are marked as not saved. The command

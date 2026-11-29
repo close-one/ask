@@ -8,9 +8,9 @@ import type { ChatLayout } from "./layout.ts";
 import type { TuiTheme } from "./theme.ts";
 import { THEME_NAMES, themeDescription, themeModes, type ThemeMode } from "./themes.ts";
 import { activeMention, serializeMention } from "./mentions.ts";
-import { filterPopupItems, isFileCandidateVisible, SLASH_COMMANDS, type PopupItem } from "./picker.ts";
+import { filterPopupItems, isFileCandidateVisible, SLASH_COMMANDS, TEMPORARY_RESET_TARGET, type PopupItem } from "./picker.ts";
 
-export type ManagerMode = "context" | "attach" | "detach" | "unskill" | "skill" | "skills" | "theme" | "switch";
+export type ManagerMode = "context" | "attach" | "detach" | "unskill" | "skill" | "skills" | "theme" | "switch" | "reset";
 export interface UIState { working: boolean; alive: boolean }
 
 /** Composer popups own their selection, async catalogs and temporary previews. */
@@ -24,7 +24,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
   const { input, status, picker, pickerMetadata, pickerRows, pickerHint } = layout;
   let candidates: readonly string[] = [];
   let matches: PopupItem[] = [];
-  let mode: "mention" | "commands" | "detach" | "unskill" | "context" | "skills" | "files" | "themes" | "threads" = "mention";
+  let mode: "mention" | "commands" | "detach" | "unskill" | "context" | "skills" | "files" | "themes" | "threads" | "reset-threads" = "mention";
+  let resetPicker = false;
   // One directory scan per opening, shared by all keystrokes while filtering.
   let threadList: { items: PopupItem[]; loading: boolean; error: string } | undefined;
   let pickerPrefix = "";
@@ -112,7 +113,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     actions.applyTheme(previous.name, previous.mode);
   }
 
-  function threadItems(query: string): PopupItem[] {
+  function threadItems(query: string, reset = false): PopupItem[] {
     if (!threadList) {
       threadList = { items: [], loading: true, error: "" };
       const list = threadList;
@@ -127,6 +128,14 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       });
     }
     const rows = threadList.items.filter(t => t.value.toLowerCase().includes(query.toLowerCase()));
+    if (reset) {
+      if (chat.threadName === null && TEMPORARY_RESET_TARGET.includes(query.toLowerCase())) {
+        rows.unshift({ kind: "thread", value: TEMPORARY_RESET_TARGET, label: TEMPORARY_RESET_TARGET, description: "Discard current unsaved chat" });
+      }
+      const preferred = rows.findIndex(t => t.value === (query || chat.threadName));
+      if (preferred > 0) rows.unshift(rows.splice(preferred, 1)[0]!);
+      return rows;
+    }
     // Enter on an explicitly typed name always uses that exact name, even
     // when it is a prefix of another thread or the scan hasn't finished yet.
     if (isValidSessionName(query)) {
@@ -141,17 +150,20 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
   function refresh() {
     if (!state.alive) return;
     const prefix = input.editBuffer.getTextRange(0, input.cursorOffset);
-    const command = prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch)\s+([^\n]*)$/.exec(prefix) : null;
-    if (command?.[1] !== "switch" || state.working || prefix === dismissedAt) threadList = undefined;
+    if (!/^\/reset\s/.test(input.plainText)) resetPicker = false;
+    const command = prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch|reset)\s+([^\n]*)$/.exec(prefix) : null;
+    const pickingReset = resetPicker && command?.[1] === "reset";
+    if ((!pickingReset && command?.[1] !== "switch") || state.working || prefix === dismissedAt) threadList = undefined;
     if (state.working || prefix === dismissedAt) { cancelThemePreview(); matches = []; picker.visible = false; return; }
     const previous = matches[selected];
     const oldMode = mode;
     if (command?.[1] !== "theme") cancelThemePreview();
     let startingThemePicker = false;
-    if (command) {
+    if (command && (command[1] !== "reset" || pickingReset)) {
       const query = command[2]!.trim().replace(/^@/, "").replace(/^["']/, "").replace(/["']$/, "");
-      if (command[1] === "switch") {
-        mode = "threads"; matches = threadItems(command[2]!.trim());
+      if (command[1] === "switch" || pickingReset) {
+        mode = pickingReset ? "reset-threads" : "threads";
+        matches = threadItems(command[2]!.trim(), pickingReset);
       } else if (command[1] === "theme") {
         mode = "themes"; startingThemePicker = themeBeforePreview === null;
         themeBeforePreview ??= { name: theme.name, mode: theme.mode };
@@ -235,8 +247,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
           ? [matches.some((item) => item.kind === "detach") ? "  … more files (↑/↓)" : "  No matching files."] : []),
       ];
     } else rows = matches.length ? visible.map(renderItem)
-      : [mode === "threads" ? threadList?.loading ? "Loading saved threads…" : threadList?.error ||
-          (input.plainText.trim() === "/switch" ? "No saved threads in this project. Type a name to create one." : "Use 1–64 letters, digits, dots, dashes or underscores.")
+      : [mode === "threads" || mode === "reset-threads" ? threadList?.loading ? "Loading saved threads…" : threadList?.error ||
+          (mode === "reset-threads" ? "No matching saved threads." : input.plainText.trim() === "/switch" ? "No saved threads in this project. Type a name to create one." : "Use 1–64 letters, digits, dots, dashes or underscores.")
         : mode === "mention" ? loadingCandidates ? "Loading files/folders…" : pickerError || "No indexed matches; you can still type an exact @path."
         : mode === "skills" ? loadingSkills ? "Loading skills…" : skillLoadError || "No matching skills."
           : mode === "unskill" ? chat.activeSkillNames.length ? "No matching skills." : "No skills attached."
@@ -254,9 +266,10 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       // Keep the newline outside the background span.
       return index < rows.length - 1 ? [chunk, fg("#e2e8f0")("\n")] : [chunk];
     }));
-    picker.title = { mention: "Files / folders", commands: "Commands", detach: "Detach files / folders", unskill: "Remove skills", context: "Manage context", skills: "Select skills", files: "Select files / folders", themes: "Select theme", threads: "Switch thread" }[mode];
+    picker.title = { mention: "Files / folders", commands: "Commands", detach: "Detach files / folders", unskill: "Remove skills", context: "Manage context", skills: "Select skills", files: "Select files / folders", themes: "Select theme", threads: "Switch thread", "reset-threads": "Reset thread" }[mode];
     pickerHint.content = mode === "mention" ? "↑↓ move · Enter/Tab select · Esc close"
       : mode === "threads" ? "↑↓ choose · Enter switch · Tab complete · type a name · Esc close"
+      : mode === "reset-threads" ? "↑↓ choose · Enter permanently deletes · type to filter · Esc cancel"
       : mode === "commands" ? "↑↓ move · Enter run · Tab complete · Esc close"
         : mode === "themes" ? "↑↓ preview · Enter/Tab keep · ✓ current · Esc cancel"
           : mode === "skills" ? "↑↓ move · Enter toggle · ✓ active · type to filter · Esc close"
@@ -276,6 +289,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
   }
   function openManager(kind: ManagerMode, query = "") {
     if (kind === "skill" || kind === "skills") invalidateSkills();
+    resetPicker = kind === "reset";
     input.setText(`/${kind} ${query}`); input.gotoBufferEnd(); dismissedAt = ""; refresh();
   }
   async function toggle(item: PopupItem) {
@@ -307,7 +321,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     if (!item) return;
     if (item.kind === "mention") { completeMention(); return; }
     if (item.kind === "command") {
-      if (["/context", "/attach", "/detach", "/unskill", "/skill", "/skills", "/theme", "/switch"].includes(item.value)) {
+      if (["/context", "/attach", "/detach", "/unskill", "/skill", "/skills", "/theme", "/switch", "/reset"].includes(item.value)) {
         openManager(item.value.slice(1) as ManagerMode); return;
       }
       input.setText(item.value + (run ? "" : " ")); input.gotoBufferEnd();
@@ -315,7 +329,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       return;
     }
     if (item.kind === "thread") {
-      input.setText(`/switch ${item.value}`); input.gotoBufferEnd();
+      const command = mode === "reset-threads" ? "/reset" : "/switch";
+      input.setText(`${command} ${item.value}`); input.gotoBufferEnd();
       if (run) await actions.submit(); else refresh();
       return;
     }

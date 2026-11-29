@@ -1,6 +1,7 @@
 import type { TuiChat } from "./chat.ts";
 import type { ManagerMode } from "./completion.ts";
 import { terminalField } from "@codehaus-au/ask/internal/terminal";
+import { TEMPORARY_RESET_TARGET } from "./picker.ts";
 
 export const TUI_HELP = `Chat: mention @files or @folders anywhere; quote paths with spaces.
 Typed mentions must name an existing path or glob; use the @ menu to search. Type \\@ for a literal @.
@@ -18,6 +19,7 @@ Transient failures may retry the same request up to twice, without model-driven 
 /session  show details for the current thread
 /compact  summarize model history and keep the full transcript visible
 /clear  clear conversation and pending edits; keep attachments and skills
+/reset  choose a thread to permanently delete    /reset <name>  delete that exact thread
 /new [name]  create an empty saved thread    /rename <new-name>  rename this saved thread
 /help    /quit
 Enter selects an open mention, otherwise sends · Shift+Enter inserts a newline
@@ -64,6 +66,16 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   else if (text === "/clear") {
     await chat.clearConversation(); actions.clear();
     actions.addText("Conversation, transcript and pending edits cleared; attachments and skills kept.");
+  }
+  else if (text === "/reset") actions.openManager("reset");
+  else if (/^\/reset\s/.test(text)) {
+    const target = text.slice(7).trim();
+    const name = target === TEMPORARY_RESET_TARGET ? null : target;
+    const { current, startError } = await chat.resetThread(name);
+    if (current) actions.clear();
+    actions.addText(name === null ? "Temporary chat discarded." : `Deleted thread: ${terminalField(name)}.`);
+    if (startError) actions.addText(`Could not save a new thread: ${terminalField(startError)}. The new chat is temporary.`, "#fcd34d");
+    else if (current) actions.addText(`Created thread: ${terminalField(chat.threadName!)}.`);
   }
   else if (/^\/new(?:\s|$)/.test(text)) {
     await chat.newThread(text.slice(4).trim() || undefined);

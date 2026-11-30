@@ -292,6 +292,32 @@ test("/reset highlights the current thread, cancels with Esc, and checks the cho
   assert.deepEqual(await names(), [chat.threadName]);
 });
 
+test("/reset preserves turns added to the current thread before the picker opens", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-stale-thread-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected request"); } } } };
+  const chat = new TuiChat(client, { cwd, env });
+  await chat.newThread("work");
+  const key = { scope: cwd, name: "work", env };
+  const { session, revision } = await readThread(key);
+  const updated = appendTurn(session, { ...key, question: "unseen question", answer: "unseen reply", refs: [] });
+  await commitThread(key, updated, revision);
+
+  const setup = await createTestRenderer({ width: 110, height: 38, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "stub");
+  const enter = async () => { setup.mockInput.pressEnter(); await waitUntilIdle(ui); await setup.flush(); };
+  ui.input.setText("/reset"); ui.input.gotoBufferEnd();
+  await enter();
+  assert.match(popupRows(ui.picker).chunks.map(c => c.text).join(""), /› work\s+1 turn · current/);
+  await enter();
+
+  assert.deepEqual((await readThread(key)).session?.turns, updated.turns);
+  assert.equal(chat.threadName, "work");
+  assert.match(setup.captureCharFrame(), /Thread changed in another process/);
+});
+
 test("/reset requires navigation when the active saved thread is gone", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-missing-thread-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

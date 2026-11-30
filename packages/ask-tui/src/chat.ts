@@ -201,7 +201,8 @@ export class TuiChat {
     if (name === null && !current) throw new Error("There is no current temporary chat to reset.");
     this.busy = true;
     try {
-      if (name !== null && !await resetSession(this.key(name), listedRevision ?? (current ? this.revision : undefined))) {
+      // For the active thread, confirmation must match the transcript we loaded, not the listing.
+      if (name !== null && !await resetSession(this.key(name), current ? this.revision : listedRevision)) {
         throw new Error(`No saved thread named ${name}.`);
       }
       if (!current) return { current };

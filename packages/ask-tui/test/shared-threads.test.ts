@@ -81,6 +81,33 @@ test("TUI launch uses the shared default thread unless sessions are disabled", a
   assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
 });
 
+for (const selectOther of [false, true]) {
+  test(`renaming the implicit default ${selectOther ? "preserves another terminal's selection" : "keeps its history selected on restart"}`, async t => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-rename-default-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+    const client = createClient({ apiKey: "test" });
+    const key = { scope: cwd, name: "default", env };
+    const thread = appendTurn(null, { ...key, question: "CLI question", answer: "CLI reply", refs: [] });
+    const revision = await commitThread(key, thread, null);
+
+    const chat = await TuiChat.launch(client, { cwd, env });
+    assert.equal(chat.resumedThreadName, key.name);
+    assert.equal(await readCurrentSession(cwd, env), null, "passive resume does not create a pointer");
+    assert.equal((await readThread(key)).revision, revision);
+    if (selectOther) await new TuiChat(client, { cwd, env }).newThread("other");
+
+    await chat.renameThread("review-notes");
+    assert.equal(chat.threadName, "review-notes");
+    assert.deepEqual((await readThread({ ...key, name: "review-notes" })).session?.turns, thread.turns);
+
+    const restarted = await TuiChat.launch(client, { cwd, env });
+    assert.equal(restarted.resumedThreadName, selectOther ? "other" : "review-notes");
+    assert.deepEqual(restarted.transcriptTurns, selectOther ? [] : thread.turns);
+    assert.equal((await readThread(key)).session, null, "restart does not recreate default");
+  });
+}
+
 test("TUI launch with ASK_SESSION opens or creates a thread without selecting it for other shells", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-override-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

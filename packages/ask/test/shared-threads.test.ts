@@ -4,20 +4,20 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 import {
-  appendTurn, applyCompaction, archiveSession, clearSession, commitThread, dropOldestTurns, emptySession,
+  appendTurn, applyCompaction, archiveSession, clearSession, commitThread, DEFAULT_SESSION_NAME, dropOldestTurns, emptySession,
   backupSession, listSessions, readCurrentSession, readThread, rememberFailedPrompt, renameThread, resetSession,
   sessionBackupPath, sessionMessages, sessionPath, sessionPrompts, writeCurrentSession,
 } from "../src/session.ts";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, name = "work") {
   const dir = await mkdtemp(path.join(tmpdir(), "ask-thread-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const key = { scope: dir, name: "work", env: { ASK_STATE_DIR: dir } };
+  const key = { scope: dir, name, env: { ASK_STATE_DIR: dir } };
   const file = sessionPath(key);
   const legacy = path.join(dir, "sessions", path.basename(file));
   await mkdir(path.dirname(legacy));
   const turn = { at: new Date().toISOString(), question: "why?", answer: "because", refs: ["old"] };
-  const thread = { ...emptySession(dir, "work"), turns: [turn], selection: {
+  const thread = { ...emptySession(dir, name), turns: [turn], selection: {
     refs: ["src"], excluded: ["src/local"], skills: [{ name: "review", file: ".ask/skills/review.md" }],
   } };
   return { key, file, legacy, thread };
@@ -114,24 +114,27 @@ test("rename refuses collisions and stale revisions without taking another termi
   assert.equal(await readCurrentSession(key.scope, key.env), docs.name);
 });
 
-test("failure retiring the source rolls back a published destination and pointer; a retry succeeds", async t => {
-  const { key, legacy, thread } = await fixture(t);
-  const target = { ...key, name: "renamed" };
-  const revision = await commitThread(key, thread, null, "select");
-  await backupSession(thread, key.env);
-  // The v2 primary shadows this unusable v1 entry. Failure to remove it
-  // happens after destination + backup publication, not during validation.
-  await mkdir(legacy);
-  await assert.rejects(renameThread(key, target.name, revision));
-  assert.deepEqual(await readThread(key), { session: thread, revision });
-  assert.deepEqual(JSON.parse(await readFile(sessionBackupPath(key), "utf8")), thread);
-  assert.equal(await readCurrentSession(key.scope, key.env), key.name);
-  assert.equal((await readThread(target)).session, null);
-  await assert.rejects(stat(sessionBackupPath(target)), { code: "ENOENT" });
-  await rm(legacy, { recursive: true });
-  await renameThread(key, target.name, revision);
-  assert.equal((await readThread(key)).session, null);
-});
+for (const explicit of [true, false]) {
+  test(`failure retiring the source rolls back a published destination and ${explicit ? "explicit" : "implicit"} selection`, async t => {
+    const { key, legacy, thread } = await fixture(t, explicit ? "work" : DEFAULT_SESSION_NAME);
+    const target = { ...key, name: "renamed" };
+    const revision = await commitThread(key, thread, null, explicit ? "select" : undefined);
+    await backupSession(thread, key.env);
+    // The v2 primary shadows this unusable v1 entry. Failure to remove it
+    // happens after destination + backup publication, not during validation.
+    await mkdir(legacy);
+    await assert.rejects(renameThread(key, target.name, revision));
+    assert.deepEqual(await readThread(key), { session: thread, revision });
+    assert.deepEqual(JSON.parse(await readFile(sessionBackupPath(key), "utf8")), thread);
+    assert.equal(await readCurrentSession(key.scope, key.env), explicit ? key.name : null);
+    assert.equal((await readThread(target)).session, null);
+    await assert.rejects(stat(sessionBackupPath(target)), { code: "ENOENT" });
+    await rm(legacy, { recursive: true });
+    await renameThread(key, target.name, revision);
+    assert.equal((await readThread(key)).session, null);
+    assert.equal(await readCurrentSession(key.scope, key.env), target.name);
+  });
+}
 
 test("clear, archive and reset never resurrect legacy copies or backups", async t => {
   const { key, legacy, thread } = await fixture(t);

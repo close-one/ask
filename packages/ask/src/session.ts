@@ -336,7 +336,8 @@ export async function renameThread(key: SessionKey, name: string, expected: stri
       const raw = JSON.stringify(session, null, 2) + "\n";
       const pointer = currentPointerPath(key.scope, key.env);
       return lockFile(pointer, "Current-thread pointer", async () => {
-        const selected = (await optionalText(pointer))?.trim() === key.name;
+        const previousPointer = await optionalText(pointer);
+        const selected = (previousPointer?.trim() ?? DEFAULT_SESSION_NAME) === key.name;
         let copiedBackup = false, movedPointer = false, retiring = false;
         // Publish the complete destination before touching the source. Even a
         // process kill leaves at least one complete copy and a usable pointer.
@@ -354,7 +355,10 @@ export async function renameThread(key: SessionKey, name: string, expected: stri
           // pointer before relinquishing the recovery copy at the destination.
           try {
             if (retiring && backup) await atomicWrite(backup.file, backup.raw);
-            if (movedPointer) await atomicWrite(pointer, `${key.name}\n`);
+            if (movedPointer) {
+              if (previousPointer === null) await rm(pointer, { force: true });
+              else await atomicWrite(pointer, previousPointer);
+            }
             if (copiedBackup) await rm(sessionBackupPath(target));
             await rm(sessionPath(target));
           } catch (rollback) {

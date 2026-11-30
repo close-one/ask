@@ -44,7 +44,7 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   restored?(): void;
   compacting?(): void;
   compacted(summary: string): void;
-}): Promise<"handled" | "return" | "prompt"> {
+}, resetRevision?: string): Promise<"handled" | "return" | "prompt"> {
   if (text === "/quit" || text === "/exit") { actions.quit(); return "return"; }
   if (text === "/help") actions.addText(TUI_HELP);
   else if (text === "/session") actions.addText(chat.sessionReport());
@@ -71,7 +71,7 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   else if (/^\/reset\s/.test(text)) {
     const target = text.slice(7).trim();
     const name = target === TEMPORARY_RESET_TARGET ? null : target;
-    const { current, startError } = await chat.resetThread(name);
+    const { current, startError } = await chat.resetThread(name, resetRevision);
     if (current) actions.clear();
     actions.addText(name === null ? "Temporary chat discarded. The new chat is temporary." : `Deleted thread: ${terminalField(name)}.`);
     if (startError) actions.addText(`Could not save a new thread: ${terminalField(startError)}. The new chat is temporary.`, "#fcd34d");

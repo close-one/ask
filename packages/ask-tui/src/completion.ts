@@ -15,7 +15,7 @@ export interface UIState { working: boolean; alive: boolean }
 
 /** Composer popups own their selection, async catalogs and temporary previews. */
 export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: ChatLayout, theme: TuiTheme, state: UIState, actions: {
-  submit(): Promise<void>; refreshSummary(): void; applyTheme(name: string, mode: ThemeMode): void;
+  submit(resetRevision?: string): Promise<void>; refreshSummary(): void; applyTheme(name: string, mode: ThemeMode): void;
   /** A confirmed choice, not a preview: the UI saves it as the default. */
   themeChosen(name: string, mode: ThemeMode): void;
   addText(text: string, color?: string): void;
@@ -119,7 +119,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       const list = threadList;
       void chat.listThreads().then(threads => {
         list.items = threads.filter(t => isValidSessionName(t.name)).map(t => ({
-          kind: "thread", value: t.name, label: t.name,
+          kind: "thread", value: t.name, label: t.name, revision: t.revision,
           description: `${t.turns} ${t.turns === 1 ? "turn" : "turns"}${t.name === chat.threadName ? " · current" : ""}`,
         }));
       }, error => { list.error = `Could not list threads: ${terminalField(String(error))}`; }).finally(() => {
@@ -331,7 +331,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     if (item.kind === "thread") {
       const command = mode === "reset-threads" ? "/reset" : "/switch";
       input.setText(`${command} ${item.value}`); input.gotoBufferEnd();
-      if (run) await actions.submit(); else refresh();
+      if (run) await actions.submit(command === "/reset" ? item.revision : undefined); else refresh();
       return;
     }
     if (item.kind === "attach") { void toggle(item); return; }

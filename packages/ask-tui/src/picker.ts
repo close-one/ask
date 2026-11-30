@@ -33,6 +33,8 @@ export interface PopupItem {
   readonly value: string;
   readonly label: string;
   readonly description: string;
+  /** Present for saved thread rows, not temporary chats or typed names. */
+  readonly revision?: string;
 }
 
 /** Dot path components require an explicit dot-prefixed search component.

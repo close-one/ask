@@ -118,7 +118,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     }
   }
 
-  async function submit() {
+  async function submit(resetRevision?: string) {
     if (state.working || !state.alive) return;
     const original = input.plainText;
     const text = original.trim();
@@ -138,7 +138,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
         compacted: addCompaction,
         applied: (paths) => { if (state.alive) view.applied(paths); }, copy: clipboard.copyText,
         addText, openManager: (mode, query) => completion!.openManager(mode, query),
-      });
+      }, resetRevision);
       if (command === "return" || !state.alive) return;
       if (command === "prompt") {
         view.addUserMessage(text); status.content = `Waiting for ${terminalField(model)}…`;
@@ -168,8 +168,9 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
         addText(error instanceof Error ? error.message : String(error), "#fda4af");
         if (error instanceof SkillResolutionError && error.candidates.length) addText(error.candidates.map(terminalField).join("\n"), "#fcd34d");
         if (!input.plainText) {
-          input.setText(original); input.gotoBufferEnd();
-          status.content = "Failed · draft restored";
+          // Retrying a picker confirmation must not turn it into an unchecked /reset <name>.
+          input.setText(resetRevision === undefined ? original : "/reset"); input.gotoBufferEnd();
+          status.content = resetRevision === undefined ? "Failed · draft restored" : "Reset failed · reopen /reset to refresh";
         } else {
           status.content = "Failed · kept your current draft";
         }

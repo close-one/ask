@@ -191,14 +191,14 @@ export class TuiChat {
   switchThread(name: string) { return this.openThread("/switch", name); }
   newThread(name = `thread-${randomUUID().slice(-12)}`) { return this.openThread("/new", name); }
 
-  async resetThread(name: string | null = this.threadName): Promise<{ current: boolean; startError?: string }> {
+  async resetThread(name: string | null = this.threadName, listedRevision?: string): Promise<{ current: boolean; startError?: string }> {
     if (name !== null && !isValidSessionName(name)) throw new Error("Usage: /reset [thread-name] (letters, digits, dot, dash, underscore; 1–64 characters).");
     if (this.busy) throw new Error("Finish the current request or write before resetting a thread.");
     const current = name === this.threadName;
     if (name === null && !current) throw new Error("There is no current temporary chat to reset.");
     this.busy = true;
     try {
-      if (name !== null && !await resetSession(this.key(name), current ? this.revision : undefined)) {
+      if (name !== null && !await resetSession(this.key(name), listedRevision ?? (current ? this.revision : undefined))) {
         throw new Error(`No saved thread named ${name}.`);
       }
       if (!current) return { current };

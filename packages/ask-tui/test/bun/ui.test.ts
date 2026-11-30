@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { createTestRenderer as createOpenTuiTestRenderer } from "@opentui/core/testing";
 import { BoxRenderable, TextRenderable, TextAttributes, parseColor, type ClipboardReadResult, type TextChunk, type Renderable } from "@opentui/core";
 import type { ChatClient, OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { appendTurn, applyCompaction, commitThread } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, readThread } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../../src/chat.ts";
 import { mountChatUI, SIDEBAR_MIN_WIDTH, SIDEBAR_MIN_COLUMNS, CHAT_MIN_COLUMNS } from "../../src/ui.ts";
 import { ASK_PALETTE, themePalette } from "../../src/themes.ts";
@@ -198,14 +198,16 @@ test("/switch browses saved project threads, cancels locally, and accepts an exa
   assert.equal(calls, 0);
 });
 
-test("/reset highlights the current thread, cancels with Esc, and deletes only the chosen thread", async t => {
+test("/reset highlights the current thread, cancels with Esc, and checks the chosen row's revision", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-picker-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const env = { ASK_STATE_DIR: path.join(cwd, "state") };
   const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected request"); } } } };
   const chat = new TuiChat(client, { cwd, env });
   await chat.newThread("work");
-  await new TuiChat(client, { cwd, env }).newThread("workshop");
+  const other = { scope: cwd, name: "workshop", env };
+  const first = appendTurn(null, { ...other, question: "first", answer: "first reply", refs: [] });
+  const revision = await commitThread(other, first, null);
   const setup = await createTestRenderer({ width: 110, height: 38, kittyKeyboard: true });
   t.after(() => setup.dispose());
   const ui = mountChatUI(setup.renderer, chat, "stub");
@@ -224,6 +226,20 @@ test("/reset highlights the current thread, cancels with Esc, and deletes only t
   assert.deepEqual(await names(), ["work", "workshop"], "a typed prefix never deletes a longer name");
   await command("/reset");
   setup.mockInput.pressArrow("down");
+  await setup.flush();
+  const rows = () => popupRows(ui.picker).chunks.map(c => c.text).join("");
+  assert.match(rows(), /› workshop\s+1 turn\b/);
+  const updated = appendTurn(first, { ...other, question: "second", answer: "second reply", refs: [] });
+  await commitThread(other, updated, revision);
+  await enter();
+  assert.deepEqual((await readThread(other)).session?.turns, updated.turns);
+  assert.match(setup.captureCharFrame(), /Thread changed in another process; refresh the thread list/);
+  assert.equal(ui.input.plainText, "/reset", "retry must reopen the picker, not delete by name");
+
+  await enter();
+  setup.mockInput.pressArrow("down");
+  await setup.flush();
+  assert.match(rows(), /› workshop\s+2 turns/);
   await enter();
   assert.equal(chat.threadName, "work");
   assert.deepEqual(await names(), ["work"]);

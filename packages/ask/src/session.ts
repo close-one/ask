@@ -253,8 +253,8 @@ function locked<T>(key: SessionKey, action: () => Promise<T>): Promise<T> {
   return lockFile(sessionPath(key), `Thread ${JSON.stringify(key.name)}`, action);
 }
 
-function checkRevision(current: ThreadRecord, expected: string | null): void {
-  if (current.revision !== expected) throw new Error("Thread changed in another process; reopen it before saving.");
+function checkRevision(current: ThreadRecord, expected: string | null, message = "Thread changed in another process; reopen it before saving."): void {
+  if (current.revision !== expected) throw new Error(message);
 }
 
 /** Compare under the lock, never across a model request. */
@@ -371,7 +371,7 @@ export async function renameThread(key: SessionKey, name: string, expected: stri
 export async function resetSession(key: SessionKey, expected?: string | null): Promise<boolean> {
   return locked(key, async () => {
     const current = await readThread(key);
-    if (expected !== undefined) checkRevision(current, expected);
+    if (expected !== undefined) checkRevision(current, expected, "Thread changed in another process; refresh the thread list or reopen the thread before deleting.");
     await removeThreadFiles(key);
     return current.session !== null;
   });
@@ -700,6 +700,8 @@ export async function resolveSessionName(
 
 export interface SessionSummary {
   readonly name: string;
+  /** Revision of the same file contents used to build this summary. */
+  readonly revision: string;
   /** Set when this is an archived thread rather than a live one. */
   readonly archivedFrom?: string;
   readonly turns: number;
@@ -728,11 +730,13 @@ export async function listSessions(
       seen.add(entry);
       const file = path.join(dir, entry);
       try {
-        const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+        const raw = await readFile(file, "utf8");
+        const parsed: unknown = JSON.parse(raw);
         if (!isSession(parsed) || parsed.scope !== scope || parsed.version !== (directory === "sessions" ? 1 : 2)) continue;
         if (entry !== path.basename(sessionPath({ scope, name: parsed.name, env }))) continue;
         summaries.push({
           name: parsed.name,
+          revision: digest(raw),
           ...(parsed.archivedFrom !== undefined ? { archivedFrom: parsed.archivedFrom } : {}),
           turns: parsed.turns.length,
           updatedAt: parsed.updatedAt,

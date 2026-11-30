@@ -124,7 +124,7 @@ export class TuiChat {
       await chat.newThread();
     } else if (!startup.noSession && env["ASK_SESSION"] !== "0") {
       const name = await resolveSessionName(chat.scope, undefined, env);
-      if (await chat.openThread("/switch", name)) chat.resumedAtLaunch = name;
+      if (await chat.openThread("/switch", name, { refreshExisting: false })) chat.resumedAtLaunch = name;
     }
     return chat;
   }
@@ -259,7 +259,7 @@ export class TuiChat {
     } finally { this.busy = false; }
   }
 
-  private async openThread(command: "/switch" | "/new", name: string): Promise<boolean> {
+  private async openThread(command: "/switch" | "/new", name: string, { refreshExisting = true } = {}): Promise<boolean> {
     if (!isValidSessionName(name)) throw new Error(`Usage: ${command} <thread-name> (letters, digits, dot, dash, underscore; 1–64 characters).`);
     if (this.busy) throw new Error("Finish the current request or write before changing threads.");
     if (command === "/switch" && this.pending.length) throw new Error("Resolve pending edits before switching.");
@@ -273,9 +273,13 @@ export class TuiChat {
         this.attachments.length || this.skills.length || this.excludedFiles.size)) {
         throw new Error("Unsaved conversation: /switch to an unused name to save it, or /new to discard it.");
       }
-      const next = { ...(destination.session ?? (carry ? { ...this.record, selection: this.selection() } : emptySession(this.scope, name))),
-        name, updatedAt: new Date().toISOString() };
-      const revision = await commitThread(key, next, destination.revision, "select");
+      let { session: next, revision } = destination;
+      // A passive resume must not renew the CLI's idle TTL or change the current pointer.
+      if (!next || refreshExisting) {
+        next = { ...(next ?? (carry ? { ...this.record, selection: this.selection() } : emptySession(this.scope, name))),
+          name, updatedAt: new Date().toISOString() };
+        revision = await commitThread(key, next, revision, "select");
+      }
       this.resetMemory();
       this.record = next; this.named = true; this.revision = revision; this.unsaved = false;
       this.attachments = sessionRefs(next).map(p => path.resolve(this.scope, p));

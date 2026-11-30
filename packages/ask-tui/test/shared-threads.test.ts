@@ -7,7 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { createClient, type OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { appendTurn, applyCompaction, commitThread, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, loadSession, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../src/chat.ts";
 import { dispatchCommand } from "../src/commands.ts";
 
@@ -80,6 +80,36 @@ test("TUI launch uses the shared default thread unless sessions are disabled", a
   assert.equal(resumed.threadName, "work");
   assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
   assert.equal((await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "override" } })).threadName, "override");
+});
+
+test("TUI launch leaves an expired thread untouched until explicit selection or an update", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-expired-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  await writeFile(path.join(cwd, "notes.txt"), "old attachment");
+  await writeFile(path.join(cwd, "new.txt"), "new attachment");
+
+  for (const action of ["switch", "attach"]) {
+    const key = { scope: cwd, name: action, env };
+    const old = appendTurn(null, { ...key, question: "old prompt", answer: "old reply", refs: ["notes.txt"],
+      now: new Date("2000-01-01T00:00:00Z") });
+    const revision = await commitThread(key, old, null, "select");
+    assert.equal(await loadSession(key), null, "CLI idle TTL excludes the old thread");
+
+    const chat = await TuiChat.launch(client, { cwd, env });
+    assert.equal(chat.resumedThreadName, key.name);
+    assert.deepEqual(chat.prompts, ["old prompt"]);
+    assert.deepEqual(chat.attachmentPaths, ["notes.txt"]);
+    assert.equal((await readThread(key)).revision, revision, "launch does not rewrite the thread");
+    assert.equal(await loadSession(key), null, "launch does not revive the expired thread for the CLI");
+
+    if (action === "switch") await chat.switchThread(key.name);
+    else await chat.attach("new.txt");
+    const refreshed = await loadSession(key);
+    assert.ok(refreshed, `${action} refreshes the CLI idle TTL`);
+    assert.notEqual(refreshed.updatedAt, old.updatedAt);
+  }
 });
 
 test("TUI --new selects an empty saved thread without changing the previous one", async t => {

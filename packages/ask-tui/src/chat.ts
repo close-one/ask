@@ -11,8 +11,8 @@ import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/inte
 import {
   applyCompaction, buildCompactionRequest, commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
   dropOldestTurns, listSessions, readThread, rememberFailedPrompt, resolveSessionName, scopedPath, sessionMessages, sessionPrompts,
-  renameThread as renameSavedThread, resetSession, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
-  type PointerUpdate, type Session, type SessionTurn, type ThreadSelection,
+  renameThread as renameSavedThread, resetAndReplaceThread, resetSession, SESSION_VERSION, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
+  type Session, type SessionTurn, type ThreadSelection,
 } from "@codehaus-au/ask/internal/session";
 import { chatRefs } from "./mentions.ts";
 export { chatRefs } from "./mentions.ts";
@@ -126,8 +126,7 @@ export class TuiChat {
       await chat.newThread();
     } else if (!startup.noSession && env["ASK_SESSION"] !== "0") {
       const name = await resolveSessionName(chat.scope, undefined, env);
-      // An environment override selects a thread only for this invocation.
-      if (await chat.openThread("/switch", name, { refreshExisting: false, selectOnCreate: env["ASK_SESSION"] === name ? null : "select" })) {
+      if (await chat.openThread("/switch", name, { passive: true })) {
         chat.resumedAtLaunch = name;
       }
     }
@@ -167,6 +166,7 @@ export class TuiChat {
     this.unsaved = true;
     this.record = { ...this.record, updatedAt: new Date().toISOString(), selection: this.selection() };
     this.revision = await commitThread(this.key(this.record.name), this.record, this.revision, operation);
+    this.record = { ...this.record, version: SESSION_VERSION };
     this.unsaved = false;
   }
   listThreads() { return listSessions(this.scope, this.options.env); }
@@ -188,7 +188,7 @@ export class TuiChat {
       `Updated: ${terminalField(updated)}`,
       `History: ~${sessionTokens(this.record)} tokens`,
       `Spent: ${input} in / ${output} out${partial}`,
-      `File: ${name === null ? "(not stored)" : terminalField(sessionPath(this.key(name)))}`,
+      `File: ${name === null ? "(not stored)" : terminalField(sessionPath(this.key(name), this.record.version))}`,
       ...(this.unsaved ? ["This thread has unsaved changes; these stats describe the current chat."] : []),
       `Attachments: ${this.attachmentPaths.map(ref => `@${terminalField(ref)}`).join(" ") || "none"}`,
       `Skills: ${this.activeSkillNames.map(terminalField).join(", ") || "none"}`,
@@ -204,22 +204,22 @@ export class TuiChat {
     if (name === null && !current) throw new Error("There is no current temporary chat to reset.");
     this.busy = true;
     try {
-      // For the active thread, confirmation must match the transcript we loaded, not the listing.
-      if (name !== null && !await resetSession(this.key(name), current ? this.revision : listedRevision)) {
-        throw new Error(`No saved thread named ${name}.`);
+      if (!current && name !== null) {
+        if (!await resetSession(this.key(name), listedRevision)) throw new Error(`No saved thread named ${name}.`);
+        return { current };
       }
-      if (!current) return { current };
+      // Match the loaded transcript, not a newer revision from the listing.
+      const next = name === null ? null : await resetAndReplaceThread(this.key(name), this.revision!, freshThreadName());
       this.resetMemory();
-      this.named = false; this.revision = null; this.unsaved = false;
-      if (name === null) return { current };
-    } finally { this.busy = false; }
-    try {
-      await this.openThread("/new", freshThreadName(), { selectOnCreate: { ifSelected: name } });
+      this.unsaved = false;
+      if (next && "session" in next) {
+        this.record = next.session; this.revision = next.revision; this.named = true;
+      } else {
+        this.named = false; this.revision = null;
+        if (next) return { current, startError: next.startError };
+      }
       return { current };
-    } catch (error) {
-      // The old history is already gone. Keep the empty temporary chat usable.
-      return { current, startError: error instanceof Error ? error.message : String(error) };
-    }
+    } finally { this.busy = false; }
   }
 
   async compactThread(onStart?: () => void): Promise<SessionTurn> {
@@ -259,7 +259,7 @@ export class TuiChat {
       if (summary.finishReason !== "stop") throw new Error("Compaction did not return a complete summary; the thread is unchanged.");
       const compacted = applyCompaction(existing, summary.text, new Date(), summary.usage);
       this.revision = await commitThread(key, compacted, revision, "compact");
-      this.record = compacted;
+      this.record = { ...compacted, version: SESSION_VERSION };
       const turn = compacted.turns[0]!;
       this.trackTurn(turn.usage);
       return turn;
@@ -280,8 +280,7 @@ export class TuiChat {
     } finally { this.busy = false; }
   }
 
-  private async openThread(command: "/switch" | "/new", name: string,
-    { refreshExisting = true, selectOnCreate = "select" }: { refreshExisting?: boolean; selectOnCreate?: PointerUpdate | null } = {}): Promise<boolean> {
+  private async openThread(command: "/switch" | "/new", name: string, { passive = false } = {}): Promise<boolean> {
     if (!isValidSessionName(name)) throw new Error(`Usage: ${command} <thread-name> (letters, digits, dot, dash, underscore; 1–64 characters).`);
     if (this.busy) throw new Error("Finish the current request or write before changing threads.");
     if (command === "/switch" && this.pending.length) throw new Error("Resolve pending edits before switching.");
@@ -296,11 +295,12 @@ export class TuiChat {
         throw new Error("Unsaved conversation: /switch to an unused name to save it, or /new to discard it.");
       }
       let { session: next, revision } = destination;
-      // A passive resume must not renew the CLI's idle TTL or change the current pointer.
-      if (!next || refreshExisting) {
+      // A launch follows the resolved selection. Even when creating a missing
+      // record it must not overwrite a subsequent switch in another terminal.
+      if (!next || !passive) {
         next = { ...(next ?? (carry ? { ...this.record, selection: this.selection() } : emptySession(this.scope, name))),
-          name, updatedAt: new Date().toISOString() };
-        revision = await commitThread(key, next, revision, destination.session ? "select" : selectOnCreate ?? undefined);
+          name, version: SESSION_VERSION, updatedAt: new Date().toISOString() };
+        revision = await commitThread(key, next, revision, passive ? undefined : "select");
       }
       this.resetMemory();
       this.record = next; this.named = true; this.revision = revision; this.unsaved = false;

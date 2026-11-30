@@ -107,13 +107,13 @@ export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(homedir(), ".local", "state", "ask");
 }
 
-export function sessionPath({ scope, name, env }: SessionKey): string {
+export function sessionPath({ scope, name, env }: SessionKey, version = SESSION_VERSION): string {
   const digest = createHash("sha256").update(`${scope}\0${name}`).digest("hex").slice(0, 16);
-  return path.join(stateDir(env), "sessions-v2", `${digest}.json`);
+  return path.join(stateDir(env), version === 1 ? "sessions" : "sessions-v2", `${digest}.json`);
 }
 
 function legacyPath(key: SessionKey): string {
-  return path.join(stateDir(key.env), "sessions", path.basename(sessionPath(key)));
+  return sessionPath(key, 1);
 }
 
 export function emptySession(scope: string, name: string): Session {
@@ -375,12 +375,32 @@ export async function renameThread(key: SessionKey, name: string, expected: stri
   });
 }
 
-export async function resetSession(key: SessionKey, expected?: string | null): Promise<boolean> {
+async function resetUnderLock(key: SessionKey, expected?: string | null): Promise<boolean> {
+  const current = await readThread(key);
+  if (expected !== undefined) checkRevision(current, expected, "Thread changed in another process; refresh the thread list or reopen the thread before deleting.");
+  await removeThreadFiles(key);
+  return current.session !== null;
+}
+
+export function resetSession(key: SessionKey, expected?: string | null): Promise<boolean> {
+  return locked(key, () => resetUnderLock(key, expected));
+}
+
+export function resetAndReplaceThread(key: SessionKey, expected: string, name: string):
+  Promise<{ session: Session; revision: string } | { startError: string }> {
+  if (!isValidSessionName(name) || name === key.name) throw new Error("A replacement thread requires a new name.");
+  // Keep the source locked through the pointer update. Otherwise a /switch
+  // could recreate and select a different thread under the just-deleted name.
   return locked(key, async () => {
-    const current = await readThread(key);
-    if (expected !== undefined) checkRevision(current, expected, "Thread changed in another process; refresh the thread list or reopen the thread before deleting.");
-    await removeThreadFiles(key);
-    return current.session !== null;
+    await resetUnderLock(key, expected);
+    const session = emptySession(key.scope, name);
+    try {
+      const revision = await commitThread({ ...key, name }, session, null, { ifSelected: key.name });
+      return { session, revision };
+    } catch (error) {
+      // Deletion succeeded; the TUI can continue with an empty temporary chat.
+      return { startError: error instanceof Error ? error.message : String(error) };
+    }
   });
 }
 

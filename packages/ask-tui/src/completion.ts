@@ -155,14 +155,15 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
 
   function refresh() {
     if (!state.alive) return;
-    if (!/^\/reset\s/.test(input.plainText)) resetPicker = false;
-    // A reset filter remains a picker query even while editing it away from the end.
+    // While the reset picker owns the composer, edits only change its filter.
+    // Only Esc or confirmation releases it back to normal command submission.
     const prefix = resetPicker ? input.plainText : input.editBuffer.getTextRange(0, input.cursorOffset);
-    const command = resetPicker ? /^\/(reset)\s+([\s\S]*)$/.exec(prefix)
+    const command = resetPicker ? [prefix, "reset", prefix.trimStart().replace(/^\/reset(?:\s+|$)/, "")]
       : prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch|reset)\s+([^\n]*)$/.exec(prefix) : null;
     const pickingReset = resetPicker && command?.[1] === "reset";
-    if ((!pickingReset && command?.[1] !== "switch") || state.working || prefix === dismissedAt) threadList = undefined;
-    if (state.working || prefix === dismissedAt) { cancelThemePreview(); matches = []; picker.visible = false; return; }
+    const dismissed = !resetPicker && prefix === dismissedAt;
+    if ((!pickingReset && command?.[1] !== "switch") || state.working || dismissed) threadList = undefined;
+    if (state.working || dismissed) { cancelThemePreview(); matches = []; picker.visible = false; return; }
     const previous = matches[selected];
     const oldMode = mode;
     if (command?.[1] !== "theme") cancelThemePreview();
@@ -343,7 +344,10 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     if (item.kind === "thread") {
       const command = mode === "reset-threads" ? "/reset" : "/switch";
       input.setText(`${command} ${item.value}`); input.gotoBufferEnd();
-      if (run) await actions.submit(command === "/reset" ? item.revision : undefined); else refresh();
+      if (run) {
+        resetPicker = false;
+        await actions.submit(command === "/reset" ? item.revision : undefined);
+      } else refresh();
       return;
     }
     if (item.kind === "attach") { void toggle(item); return; }
@@ -391,6 +395,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       if (!matches[selected] && key.name === "return" && !key.shift && manager) { key.preventDefault(); return; }
       if (key.name === "escape") {
         key.preventDefault();
+        resetPicker = false;
         if (mode === "skills") invalidateSkills();
         if (mode === "themes") cancelThemePreview();
         if (manager) input.setText("");

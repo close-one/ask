@@ -282,6 +282,10 @@ test("/reset highlights the current thread, cancels with Esc, and checks the cho
   setup.mockInput.pressEnter({ meta: true }); await waitUntilIdle(ui); await setup.flush();
   assert.deepEqual(await names(), ["work", "workshop"], "Alt+Enter must not submit the reset filter as a command");
   assert.ok(ui.picker.visible);
+  ui.input.setText("/reset workshop"); ui.input.cursorOffset = 0; ui.input.insertText(" ");
+  await setup.flush();
+  assert.ok(ui.picker.visible, "editing the command prefix keeps the picker open");
+  assert.match(rows(), /› workshop\s+1 turn\b/, "the original revision is still displayed");
   await enter();
   assert.deepEqual((await readThread(other)).session?.turns, updated.turns);
   assert.match(setup.captureCharFrame(), /Thread changed in another process; refresh the thread list/);

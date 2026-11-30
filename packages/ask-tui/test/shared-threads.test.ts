@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { createClient, type OneShotRequest } from "@codehaus-au/ask/internal/chat";
 import { appendTurn, applyCompaction, commitThread, currentPointerPath, loadSession, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
@@ -79,6 +79,79 @@ test("TUI launch uses the shared default thread unless sessions are disabled", a
   const resumed = await TuiChat.launch(client, { cwd, env });
   assert.equal(resumed.threadName, "work");
   assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
+});
+
+test("creating a missing thread on plain launch preserves a concurrent explicit switch", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-launch-switch-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  const other = new TuiChat(client, { cwd, env });
+  await other.newThread("work");
+  const key = { scope: cwd, name: "work", env };
+  const file = sessionPath(key);
+  await rm(file);
+
+  // Launch has already resolved "work" when it starts looking for the record.
+  const read = fs.readFile;
+  let switched = false;
+  const hook = t.mock.method(fs, "readFile", async (...args: Parameters<typeof read>) => {
+    if (!switched && args[0] === file) { switched = true; await other.newThread("other"); }
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  const launched = await TuiChat.launch(client, { cwd, env });
+  assert.ok(switched);
+  assert.equal(launched.threadName, "work");
+  assert.deepEqual((await readThread(key)).session?.turns, []);
+  assert.equal(await readCurrentSession(cwd, env), "other");
+});
+
+test("a switch that recreates a reset thread keeps the shared selection", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-switch-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  const chat = new TuiChat(client, { cwd, env });
+  await chat.newThread("work");
+  const key = { scope: cwd, name: "work", env };
+  const lock = `${sessionPath(key)}.lock`;
+  const remove = fs.rm;
+  let switched = false;
+  const hook = t.mock.method(fs, "rm", async (...args: Parameters<typeof remove>) => {
+    await remove(...args);
+    // Run the explicit switch at the first instant recreation is permitted.
+    if (!switched && args[0] === lock) {
+      switched = true;
+      await new TuiChat(client, { cwd, env }).switchThread("work");
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  assert.deepEqual(await chat.resetThread(), { current: true });
+  assert.ok(switched);
+  assert.match(chat.threadName!, /^thread-/);
+  assert.equal(await readCurrentSession(cwd, env), "work");
+});
+
+test("/session shows the legacy file until the first write migrates it", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-legacy-report-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const key = { scope: cwd, name: "default", env };
+  const file = sessionPath(key);
+  const legacy = path.join(env.ASK_STATE_DIR, "sessions", path.basename(file));
+  const turn = appendTurn(null, { ...key, question: "old question", answer: "old answer", refs: [] });
+  await mkdir(path.dirname(legacy), { recursive: true });
+  await writeFile(legacy, JSON.stringify({ ...turn, version: 1 }));
+  const chat = await TuiChat.launch(createClient({ apiKey: "test" }), { cwd, env });
+  assert.ok(chat.sessionReport().includes(`File: ${legacy}\n`));
+  await assert.rejects(stat(file), { code: "ENOENT" });
+  await writeFile(path.join(cwd, "notes.txt"), "notes");
+  await chat.attach("notes.txt");
+  assert.ok(chat.sessionReport().includes(`File: ${file}\n`));
+  assert.deepEqual((await readThread(key)).session?.turns, turn.turns);
 });
 
 for (const pointer of ["absent", "blank", "invalid", "switched"]) {

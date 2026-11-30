@@ -157,6 +157,34 @@ test("/compact appends a marker, backs up the thread, and keeps old turns out of
   await assert.rejects(readFile(sessionBackupPath(key)), { code: "ENOENT" });
 });
 
+test("/compact checks the full request and output allowance against the configured context window", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-compact-window-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const key = { scope: cwd, env: { ASK_STATE_DIR: path.join(cwd, "state") }, name: "work" };
+  const options = { cwd, env: key.env };
+  const { client, requests } = clientWith([{ text: "first answer" }, { text: "summary" }]);
+  const original = new TuiChat(client, options);
+  await original.newThread(key.name);
+  await original.submit("question ".repeat(56));
+  const before = await readThread(key);
+
+  for (const outputOptions of [{}, { maxTokens: 750, tokenField: "max_tokens" as const }]) {
+    const chat = await TuiChat.launch(client, { ...options, ...outputOptions, contextWindow: 1024 });
+    const reserve = outputOptions.maxTokens ?? 800;
+    await assert.rejects(chat.compactThread(() => assert.fail("compaction must not start")),
+      new RegExp(`1,024-token context window.*${reserve}.*output.*thread is unchanged`, "i"));
+    assert.equal(requests.length, 1, "oversized compaction never calls the provider");
+    assert.deepEqual(chat.transcriptTurns, before.session?.turns);
+    assert.deepEqual(await readThread(key), before);
+    await assert.rejects(readFile(sessionBackupPath(key)), { code: "ENOENT" });
+  }
+
+  const fitting = await TuiChat.launch(client, { ...options, contextWindow: 1024, maxTokens: 100, tokenField: "max_tokens" });
+  assert.equal((await fitting.compactThread()).answer, "summary");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], buildCompactionRequest(before.session!, { maxTokens: 100, tokenField: "max_tokens" }));
+});
+
 test("failed or stale compaction leaves the transcript intact and does not create a backup", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-compact-failure-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

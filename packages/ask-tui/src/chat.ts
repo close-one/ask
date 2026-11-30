@@ -229,11 +229,25 @@ export class TuiChat {
       const key = this.key(existing.name);
       const revision = this.revision;
       if ((await readThread(key)).revision !== revision) throw new Error("Thread changed in another process; reopen it before compacting.");
-      onStart?.();
       const request = buildCompactionRequest(existing, {
         model: this.options.model ?? DEFAULT_MODEL, maxTokens: this.options.maxTokens,
         temperature: this.options.temperature, baseURL: this.options.baseURL, tokenField: this.options.tokenField,
       });
+      const window = this.options.contextWindow;
+      if (window !== undefined) {
+        const output = request.max_completion_tokens ?? request.max_tokens;
+        if (output == null || !Number.isSafeInteger(output) || output <= 0) {
+          throw new Error("Compaction requires a positive output token limit. Set --max-tokens to a positive integer. The thread is unchanged.");
+        }
+        const input = request.messages.reduce((total, { content }) =>
+          total + (typeof content === "string" ? estimateTokens(content) : 0), 0);
+        if (input + output > Math.floor(window * (1 - WINDOW_MARGIN))) {
+          throw new Error(`Compaction does not fit the ${window.toLocaleString("en-US")}-token context window: ` +
+            `about ${input.toLocaleString("en-US")} input tokens plus ${output.toLocaleString("en-US")} reserved for output and a 10% estimate margin. ` +
+            "The thread is unchanged. Lower --max-tokens or raise --context-window if the model allows more.");
+        }
+      }
+      onStart?.();
       const summary = await askOnce(this.client, request).catch(error => { throw requestError(error); });
       if (summary.finishReason !== "stop") throw new Error("Compaction did not return a complete summary; the thread is unchanged.");
       const compacted = applyCompaction(existing, summary.text, new Date(), summary.usage);

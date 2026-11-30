@@ -375,6 +375,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
   };
   return {
     refresh, openManager,
+    get pickingResetThread() { return resetPicker; },
     dismiss() { dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); picker.visible = false; matches = []; },
     contentChanged() { dismissedAt = ""; refresh(); },
     get loadingSkills() { return loadingSkills; },

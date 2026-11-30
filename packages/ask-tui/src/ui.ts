@@ -37,7 +37,8 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
   let browse: { index: number; draft: string; cursor: number } | null = null;
   let generation = 0;
   const layout = createChatLayout(renderer, model, chat.sessionStats.cwd, {
-    onSubmit: () => { void submit(); },
+    // Only a picker confirmation may submit a reset filter, including on alternate submit keys.
+    onSubmit: () => { if (!completion?.pickingResetThread) void submit(); },
     onContentChange: () => { if (!recalling) completion?.contentChanged(); },
     onCursorChange: () => { if (!recalling) completion?.refresh(); },
   });
@@ -54,7 +55,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     if (state.alive) {
       const stats = chat.sessionStats;
       // Before context is collected, show the selected paths without expanding folders or reading files.
-      layout.refreshSummary({ ...stats, files: stats.files.length ? stats.files : chat.attachmentPaths },
+      layout.refreshSummary({ ...stats, files: chat.hasCollectedContext ? stats.files : chat.attachmentPaths },
         chat.activeSkillNames, chat.pendingCount, chat.threadName);
     }
   }

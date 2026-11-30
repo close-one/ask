@@ -82,6 +82,10 @@ test("resuming a thread shows saved attachments and exclusions before the first 
   const message = requests[0]?.messages.at(-1)?.content;
   assert.match(String(message), /updated contents/);
   assert.doesNotMatch(String(message), /excluded contents/);
+  ui.input.setText("/detach notes.txt"); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+  await waitUntilIdle(ui); await setup.flush();
+  assert.deepEqual(chat.attachmentPaths, ["src"]);
+  assert.match(setup.captureCharFrame(), /Files referenced \(0\)/, "a collected folder with only excluded files contributes zero files");
 });
 
 test("Up/Down recalls only active user prompts, restores the draft and never submits on recall", async t => {
@@ -268,12 +272,16 @@ test("/reset highlights the current thread, cancels with Esc, and checks the cho
   await command("/reset works");
   assert.deepEqual(await names(), ["work", "workshop"], "a typed prefix never deletes a longer name");
   await command("/reset");
+  ui.input.setText("/reset work"); ui.input.gotoBufferEnd();
   setup.mockInput.pressArrow("down");
   await setup.flush();
   const rows = () => popupRows(ui.picker).chunks.map(c => c.text).join("");
   assert.match(rows(), /› workshop\s+1 turn\b/);
   const updated = appendTurn(first, { ...other, question: "second", answer: "second reply", refs: [] });
   await commitThread(other, updated, revision);
+  setup.mockInput.pressEnter({ meta: true }); await waitUntilIdle(ui); await setup.flush();
+  assert.deepEqual(await names(), ["work", "workshop"], "Alt+Enter must not submit the reset filter as a command");
+  assert.ok(ui.picker.visible);
   await enter();
   assert.deepEqual((await readThread(other)).session?.turns, updated.turns);
   assert.match(setup.captureCharFrame(), /Thread changed in another process; refresh the thread list/);

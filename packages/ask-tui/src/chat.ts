@@ -12,10 +12,12 @@ import {
   applyCompaction, buildCompactionRequest, commitThread, DEFAULT_SESSION_MAX_TOKENS, emptySession, estimateTokens, isValidSessionName,
   dropOldestTurns, listSessions, readThread, rememberFailedPrompt, resolveSessionName, scopedPath, sessionMessages, sessionPrompts,
   renameThread as renameSavedThread, resetSession, sessionPath, sessionRefs, sessionSkills, sessionTokens, sessionUsage,
-  type Session, type SessionTurn, type ThreadSelection,
+  type PointerUpdate, type Session, type SessionTurn, type ThreadSelection,
 } from "@codehaus-au/ask/internal/session";
 import { chatRefs } from "./mentions.ts";
 export { chatRefs } from "./mentions.ts";
+
+function freshThreadName(): string { return `thread-${randomUUID().slice(-12)}`; }
 
 function containsPath(parent: string, file: string): boolean {
   const relative = path.relative(parent, file);
@@ -103,7 +105,7 @@ export class TuiChat {
   private totalOutput = 0;
   private inputTurns = 0;
   private outputTurns = 0;
-  private files: string[] = [];
+  private files: string[] | null = null;
   private excludedFiles = new Set<string>();
 
   constructor(client: ChatClient, options: TuiChatOptions) {
@@ -125,7 +127,7 @@ export class TuiChat {
     } else if (!startup.noSession && env["ASK_SESSION"] !== "0") {
       const name = await resolveSessionName(chat.scope, undefined, env);
       // An environment override selects a thread only for this invocation.
-      if (await chat.openThread("/switch", name, { refreshExisting: false, selectOnCreate: env["ASK_SESSION"] !== name })) {
+      if (await chat.openThread("/switch", name, { refreshExisting: false, selectOnCreate: env["ASK_SESSION"] === name ? null : "select" })) {
         chat.resumedAtLaunch = name;
       }
     }
@@ -133,6 +135,7 @@ export class TuiChat {
   }
 
   get attachmentPaths(): readonly string[] { return this.attachments.map((file) => path.relative(this.options.cwd, file) || "."); }
+  get hasCollectedContext(): boolean { return this.files !== null; }
   get pendingCount(): number { return this.pending.length; }
   get pendingReviews(): readonly { path: string; reviewed: boolean }[] {
     return this.pending.map((update) => ({ path: update.path, reviewed: this.reviewed.has(update.path) }));
@@ -192,7 +195,7 @@ export class TuiChat {
     ].join("\n");
   }
   switchThread(name: string) { return this.openThread("/switch", name); }
-  newThread(name = `thread-${randomUUID().slice(-12)}`) { return this.openThread("/new", name); }
+  newThread(name = freshThreadName()) { return this.openThread("/new", name); }
 
   async resetThread(name: string | null = this.threadName, listedRevision?: string): Promise<{ current: boolean; startError?: string }> {
     if (name !== null && !isValidSessionName(name)) throw new Error("Usage: /reset [thread-name] (letters, digits, dot, dash, underscore; 1–64 characters).");
@@ -211,7 +214,7 @@ export class TuiChat {
       if (name === null) return { current };
     } finally { this.busy = false; }
     try {
-      await this.newThread();
+      await this.openThread("/new", freshThreadName(), { selectOnCreate: { ifSelected: name } });
       return { current };
     } catch (error) {
       // The old history is already gone. Keep the empty temporary chat usable.
@@ -277,7 +280,8 @@ export class TuiChat {
     } finally { this.busy = false; }
   }
 
-  private async openThread(command: "/switch" | "/new", name: string, { refreshExisting = true, selectOnCreate = true } = {}): Promise<boolean> {
+  private async openThread(command: "/switch" | "/new", name: string,
+    { refreshExisting = true, selectOnCreate = "select" }: { refreshExisting?: boolean; selectOnCreate?: PointerUpdate | null } = {}): Promise<boolean> {
     if (!isValidSessionName(name)) throw new Error(`Usage: ${command} <thread-name> (letters, digits, dot, dash, underscore; 1–64 characters).`);
     if (this.busy) throw new Error("Finish the current request or write before changing threads.");
     if (command === "/switch" && this.pending.length) throw new Error("Resolve pending edits before switching.");
@@ -296,7 +300,7 @@ export class TuiChat {
       if (!next || refreshExisting) {
         next = { ...(next ?? (carry ? { ...this.record, selection: this.selection() } : emptySession(this.scope, name))),
           name, updatedAt: new Date().toISOString() };
-        revision = await commitThread(key, next, revision, destination.session || selectOnCreate ? "select" : undefined);
+        revision = await commitThread(key, next, revision, destination.session ? "select" : selectOnCreate ?? undefined);
       }
       this.resetMemory();
       this.record = next; this.named = true; this.revision = revision; this.unsaved = false;
@@ -321,7 +325,7 @@ export class TuiChat {
       cwd: this.options.cwd, turns: this.turns, contextWindow: this.options.contextWindow ?? null,
       lastInput: this.lastInput, lastOutput: this.lastOutput,
       totalInput: this.totalInput, totalOutput: this.totalOutput,
-      inputTurns: this.inputTurns, outputTurns: this.outputTurns, files: [...this.files],
+      inputTurns: this.inputTurns, outputTurns: this.outputTurns, files: [...(this.files ?? [])],
     };
   }
 
@@ -622,14 +626,14 @@ export class TuiChat {
   detach(target: string): Promise<void> {
     if (this.busy || this.pending.length) throw new Error("Finish the current request or resolve pending edits first.");
     const absolute = path.resolve(this.options.cwd, target.replace(/^@/, ""));
-    const knownFile = this.files.some((file) => path.resolve(this.options.cwd, file) === absolute);
+    const knownFile = this.files?.some((file) => path.resolve(this.options.cwd, file) === absolute);
     if (!this.attachments.includes(absolute) && !knownFile) throw new Error(`Not attached: ${JSON.stringify(target)}`);
     this.attachments = this.attachments.filter((file) => file !== absolute);
     if (knownFile) this.excludedFiles.add(absolute);
-    this.files = this.files.filter((file) => {
+    this.files = this.files?.filter((file) => {
       const name = path.resolve(this.options.cwd, file);
       return !this.excludedFiles.has(name) && this.attachments.some((ref) => containsPath(ref, name));
-    });
+    }) ?? null;
     return this.persistSelection();
   }
 
@@ -669,7 +673,7 @@ export class TuiChat {
     this.resetHistory();
     this.attachments = [];
     this.skills = [];
-    this.files = [];
+    this.files = null;
     this.excludedFiles.clear();
   }
 }

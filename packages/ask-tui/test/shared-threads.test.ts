@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { createClient, type OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { appendTurn, applyCompaction, commitThread, loadSession, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, currentPointerPath, loadSession, readCurrentSession, readThread, sessionBackupPath, sessionMessages, sessionPath } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../src/chat.ts";
 import { dispatchCommand } from "../src/commands.ts";
 
@@ -81,8 +81,8 @@ test("TUI launch uses the shared default thread unless sessions are disabled", a
   assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
 });
 
-for (const selectOther of [false, true]) {
-  test(`renaming the implicit default ${selectOther ? "preserves another terminal's selection" : "keeps its history selected on restart"}`, async t => {
+for (const pointer of ["absent", "blank", "invalid", "switched"]) {
+  test(`renaming the implicit default preserves the effective selection on restart (${pointer} pointer)`, async t => {
     const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-rename-default-"));
     t.after(() => rm(cwd, { recursive: true, force: true }));
     const env = { ASK_STATE_DIR: path.join(cwd, "state") };
@@ -90,20 +90,25 @@ for (const selectOther of [false, true]) {
     const key = { scope: cwd, name: "default", env };
     const thread = appendTurn(null, { ...key, question: "CLI question", answer: "CLI reply", refs: [] });
     const revision = await commitThread(key, thread, null);
+    if (pointer === "blank" || pointer === "invalid") {
+      const file = currentPointerPath(cwd, env);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, pointer === "blank" ? "\n" : "not a thread\n");
+    }
 
     const chat = await TuiChat.launch(client, { cwd, env });
     assert.equal(chat.resumedThreadName, key.name);
     assert.equal(await readCurrentSession(cwd, env), null, "passive resume does not create a pointer");
     assert.equal((await readThread(key)).revision, revision);
-    if (selectOther) await new TuiChat(client, { cwd, env }).newThread("other");
+    if (pointer === "switched") await new TuiChat(client, { cwd, env }).newThread("other");
 
     await chat.renameThread("review-notes");
     assert.equal(chat.threadName, "review-notes");
     assert.deepEqual((await readThread({ ...key, name: "review-notes" })).session?.turns, thread.turns);
 
     const restarted = await TuiChat.launch(client, { cwd, env });
-    assert.equal(restarted.resumedThreadName, selectOther ? "other" : "review-notes");
-    assert.deepEqual(restarted.transcriptTurns, selectOther ? [] : thread.turns);
+    assert.equal(restarted.resumedThreadName, pointer === "switched" ? "other" : "review-notes");
+    assert.deepEqual(restarted.transcriptTurns, pointer === "switched" ? [] : thread.turns);
     assert.equal((await readThread(key)).session, null, "restart does not recreate default");
   });
 }
@@ -135,6 +140,21 @@ test("TUI launch with ASK_SESSION opens or creates a thread without selecting it
 
   await resumed.switchThread(key.name);
   assert.equal(await readCurrentSession(cwd, env), key.name, "explicit selection updates the pointer");
+});
+
+test("resetting an ASK_SESSION override keeps the shared thread selected", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-override-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  await new TuiChat(client, { cwd, env }).newThread("work");
+  const chat = await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "private" } });
+
+  await chat.resetThread();
+  assert.match(chat.threadName ?? "", /^thread-/);
+  assert.deepEqual((await readThread({ scope: cwd, name: chat.threadName!, env })).session?.turns, []);
+  assert.equal((await readThread({ scope: cwd, name: "private", env })).session, null);
+  assert.equal((await TuiChat.launch(client, { cwd, env })).resumedThreadName, "work");
 });
 
 test("TUI launch leaves an expired thread untouched until explicit selection or an update", async t => {

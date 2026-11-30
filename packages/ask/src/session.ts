@@ -257,9 +257,12 @@ function checkRevision(current: ThreadRecord, expected: string | null, message =
   if (current.revision !== expected) throw new Error(message);
 }
 
+/** Select unconditionally, or only if the shared pointer still selects the replaced thread. */
+export type PointerUpdate = "select" | { readonly ifSelected: string };
+
 /** Compare under the lock, never across a model request. */
 export async function commitThread(key: SessionKey, session: Session, expected: string | null,
-  operation?: "compact" | "clear" | "select"): Promise<string> {
+  operation?: "compact" | "clear" | PointerUpdate): Promise<string> {
   return locked(key, async () => {
     const current = await readThread(key);
     checkRevision(current, expected);
@@ -272,10 +275,10 @@ export async function commitThread(key: SessionKey, session: Session, expected: 
       await rm(legacyPath(key), { force: true });
       await removeBackups(key);
     }
-    if (operation === "select") {
+    if (operation === "select" || typeof operation === "object") {
       // Keep the thread lock through selection: a concurrent rename must not
       // retire this name between the record write and the pointer write.
-      try { await writeCurrentSession(key.scope, key.name, key.env); }
+      try { await writeCurrentSession(key.scope, key.name, key.env, operation === "select" ? undefined : operation.ifSelected); }
       catch (error) { throw new Error(`Thread ${key.name} was saved, but could not be selected: ${String(error)}`); }
     }
     return digest(raw);
@@ -337,7 +340,7 @@ export async function renameThread(key: SessionKey, name: string, expected: stri
       const pointer = currentPointerPath(key.scope, key.env);
       return lockFile(pointer, "Current-thread pointer", async () => {
         const previousPointer = await optionalText(pointer);
-        const selected = (previousPointer?.trim() ?? DEFAULT_SESSION_NAME) === key.name;
+        const selected = (parseCurrentPointer(previousPointer) ?? DEFAULT_SESSION_NAME) === key.name;
         let copiedBackup = false, movedPointer = false, retiring = false;
         // Publish the complete destination before touching the source. Even a
         // process kill leaves at least one complete copy and a usable pointer.
@@ -651,14 +654,18 @@ export function currentPointerPath(scope: string, env: NodeJS.ProcessEnv = proce
   return path.join(stateDir(env), "current", `${digest}.txt`);
 }
 
-/** The thread this scope was switched to, or null if never switched. */
+function parseCurrentPointer(raw: string | null): string | null {
+  const name = raw?.trim();
+  return name && isValidSessionName(name) ? name : null;
+}
+
+/** The thread this scope was switched to, or null if there is no valid pointer. */
 export async function readCurrentSession(
   scope: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
   try {
-    const name = (await readFile(currentPointerPath(scope, env), "utf8")).trim();
-    return isValidSessionName(name) ? name : null;
+    return parseCurrentPointer(await readFile(currentPointerPath(scope, env), "utf8"));
   } catch {
     return null;
   }
@@ -668,12 +675,16 @@ export async function writeCurrentSession(
   scope: string,
   name: string,
   env: NodeJS.ProcessEnv = process.env,
+  ifSelected?: string,
 ): Promise<void> {
   if (!isValidSessionName(name)) {
     throw new Error(`invalid thread name "${name}": use letters, digits, dot, dash, underscore`);
   }
   const file = currentPointerPath(scope, env);
-  await lockFile(file, "Current-thread pointer", () => atomicWrite(file, `${name}\n`));
+  await lockFile(file, "Current-thread pointer", async () => {
+    if (ifSelected !== undefined && (parseCurrentPointer(await optionalText(file)) ?? DEFAULT_SESSION_NAME) !== ifSelected) return;
+    await atomicWrite(file, `${name}\n`);
+  });
 }
 
 export async function clearCurrentSession(

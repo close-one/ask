@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { createTestRenderer as createOpenTuiTestRenderer } from "@opentui/core/testing";
 import { BoxRenderable, TextRenderable, TextAttributes, parseColor, type ClipboardReadResult, type TextChunk, type Renderable } from "@opentui/core";
 import type { ChatClient, OneShotRequest } from "@codehaus-au/ask/internal/chat";
-import { appendTurn, applyCompaction, commitThread, readThread } from "@codehaus-au/ask/internal/session";
+import { appendTurn, applyCompaction, commitThread, readThread, resetSession, sessionBackupPath } from "@codehaus-au/ask/internal/session";
 import { TuiChat } from "../../src/chat.ts";
 import { mountChatUI, SIDEBAR_MIN_WIDTH, SIDEBAR_MIN_COLUMNS, CHAT_MIN_COLUMNS } from "../../src/ui.ts";
 import { ASK_PALETTE, themePalette } from "../../src/themes.ts";
@@ -290,6 +290,47 @@ test("/reset highlights the current thread, cancels with Esc, and checks the cho
   await command("/reset"); await enter();
   assert.match(chat.threadName ?? "", /^thread-/);
   assert.deepEqual(await names(), [chat.threadName]);
+});
+
+test("/reset requires navigation when the active saved thread is gone", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-reset-missing-thread-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected request"); } } } };
+  const chat = new TuiChat(client, { cwd, env });
+  await chat.newThread("work");
+  const other = { scope: cwd, name: "other", env };
+  const turn = appendTurn(null, { ...other, question: "question", answer: "reply", refs: [] });
+  const revision = await commitThread(other, turn, null);
+  await commitThread(other, applyCompaction(turn, "summary"), revision, "compact");
+  const before = await readThread(other);
+  const backup = await readFile(sessionBackupPath(other), "utf8");
+  assert.equal(await resetSession({ ...other, name: "work" }), true);
+
+  const setup = await createTestRenderer({ width: 110, height: 38, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "stub");
+  const enter = async () => { setup.mockInput.pressEnter(); await waitUntilIdle(ui); await setup.flush(); };
+  const rows = () => popupRows(ui.picker).chunks.map(c => c.text).join("");
+  ui.input.setText("/reset"); ui.input.gotoBufferEnd();
+  await enter();
+  assert.match(rows(), /Current thread work is no longer saved/);
+  assert.match(rows(), /other\s+1 turn/);
+  assert.doesNotMatch(rows(), /› other/);
+  await enter();
+  assert.ok(ui.picker.visible);
+  assert.deepEqual(await readThread(other), before);
+  assert.equal(await readFile(sessionBackupPath(other), "utf8"), backup);
+
+  ui.input.setText("/reset other"); ui.input.cursorOffset = 7;
+  await enter();
+  assert.deepEqual(await readThread(other), before, "filter text is not a confirmation");
+  setup.mockInput.pressArrow("down"); await setup.flush();
+  assert.match(rows(), /› other/);
+  await enter();
+  assert.equal(chat.threadName, "work");
+  assert.equal((await readThread(other)).session, null);
+  await assert.rejects(readFile(sessionBackupPath(other)), { code: "ENOENT" });
 });
 
 test("/new creates a selectable empty thread before the first message and never overwrites another thread", async t => {

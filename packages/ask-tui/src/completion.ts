@@ -147,11 +147,19 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     return rows;
   }
 
+  function missingResetThread(): string | null {
+    const current = chat.threadName;
+    return current !== null && threadList && !threadList.loading && !threadList.error &&
+      !threadList.items.some(item => item.value === current) ? current : null;
+  }
+
   function refresh() {
     if (!state.alive) return;
-    const prefix = input.editBuffer.getTextRange(0, input.cursorOffset);
     if (!/^\/reset\s/.test(input.plainText)) resetPicker = false;
-    const command = prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch|reset)\s+([^\n]*)$/.exec(prefix) : null;
+    // A reset filter remains a picker query even while editing it away from the end.
+    const prefix = resetPicker ? input.plainText : input.editBuffer.getTextRange(0, input.cursorOffset);
+    const command = resetPicker ? /^\/(reset)\s+([\s\S]*)$/.exec(prefix)
+      : prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch|reset)\s+([^\n]*)$/.exec(prefix) : null;
     const pickingReset = resetPicker && command?.[1] === "reset";
     if ((!pickingReset && command?.[1] !== "switch") || state.working || prefix === dismissedAt) threadList = undefined;
     if (state.working || prefix === dismissedAt) { cancelThemePreview(); matches = []; picker.visible = false; return; }
@@ -210,7 +218,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     const sameQuery = oldMode === mode && pickerPrefix === prefix;
     pickerPrefix = prefix;
     const kept = sameQuery && previous ? matches.findIndex((item) => item.kind === previous.kind && item.value === previous.value) : -1;
-    selected = kept >= 0 ? kept : sameQuery ? Math.max(0, Math.min(selected, matches.length - 1)) : 0;
+    selected = kept >= 0 ? kept : mode === "reset-threads" && missingResetThread() !== null ? -1
+      : sameQuery ? Math.max(0, Math.min(selected, matches.length - 1)) : 0;
     if (startingThemePicker && command?.[2]?.trim() === "") {
       const current = matches.findIndex((item) => item.value === `${themeBeforePreview!.name} ${themeBeforePreview!.mode}`);
       if (current >= 0) selected = current;
@@ -228,7 +237,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     const metadataRows = mode === "context" ? 2 : 0;
     pickerMetadata.visible = metadataRows > 0;
     if (metadataRows) pickerMetadata.content = `Working directory: ${terminalField(chat.sessionStats.cwd)}\nSession: ${chat.sessionStats.turns} response(s) · ${chat.pendingCount} pending file(s)`;
-    const count = Math.max(1, Math.min(7, renderer.height - 14 - metadataRows - (mode === "context" ? 4 : 0)));
+    const missingThread = mode === "reset-threads" ? missingResetThread() : null;
+    const count = Math.max(1, Math.min(7, renderer.height - 14 - metadataRows - (mode === "context" ? 4 : 0) - (missingThread === null ? 0 : 1)));
     const start = Math.max(0, selected - count + 1);
     const visible = matches.slice(start, start + count);
     const renderItem = (item: PopupItem) => `${item === matches[selected] ? "›" : " "} ${terminalField(item.label)}${item.description ? `  ${terminalField(item.description)}` : ""}`;
@@ -255,6 +265,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
             : mode === "detach" ? hasFiles ? "No matching files." : "No files attached."
               : mode === "files" ? loadingCandidates ? "Loading files/folders…" : pickerError || "No matching files/folders."
                 : mode === "themes" ? "No matching themes." : "No matching commands."];
+    if (missingThread !== null) rows.unshift(`Current thread ${terminalField(missingThread)} is no longer saved.`);
     const actionRows = new Set(visible.map(renderItem));
     const selectedRow = matches[selected] ? renderItem(matches[selected]!) : undefined;
     pickerRows.content = new StyledText(rows.flatMap((row, index) => {
@@ -269,12 +280,13 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     picker.title = { mention: "Files / folders", commands: "Commands", detach: "Detach files / folders", unskill: "Remove skills", context: "Manage context", skills: "Select skills", files: "Select files / folders", themes: "Select theme", threads: "Switch thread", "reset-threads": "Reset thread" }[mode];
     pickerHint.content = mode === "mention" ? "↑↓ move · Enter/Tab select · Esc close"
       : mode === "threads" ? "↑↓ choose · Enter switch · Tab complete · type a name · Esc close"
-      : mode === "reset-threads" ? "↑↓ choose · Enter permanently deletes · type to filter · Esc cancel"
+      : mode === "reset-threads" ? selected < 0 ? "↑↓ choose a thread before deleting · Esc cancel"
+        : "↑↓ choose · Enter permanently deletes · type to filter · Esc cancel"
       : mode === "commands" ? "↑↓ move · Enter run · Tab complete · Esc close"
         : mode === "themes" ? "↑↓ preview · Enter/Tab keep · ✓ current · Esc cancel"
           : mode === "skills" ? "↑↓ move · Enter toggle · ✓ active · type to filter · Esc close"
             : mode === "files" ? "↑↓ move · Enter/Tab toggle · ✓ attached · type to filter · Esc close" : "↑↓ move · Enter action · type to filter · Esc close";
-    picker.height = mode === "context" ? rows.length + 3 + metadataRows : (visible.length || 1) + 3;
+    picker.height = rows.length + 3 + metadataRows;
   }
 
   function completeMention() {
@@ -375,7 +387,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       if (["return", "tab", "up", "down", "escape"].includes(key.name)) refresh();
       if (!picker.visible) return;
       const manager = mode !== "mention" && mode !== "commands";
-      if (!matches.length && key.name === "return" && !key.shift && manager) { key.preventDefault(); return; }
+      if (!matches[selected] && key.name === "return" && !key.shift && manager) { key.preventDefault(); return; }
       if (key.name === "escape") {
         key.preventDefault();
         if (mode === "skills") invalidateSkills();
@@ -383,7 +395,10 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
         if (manager) input.setText("");
         dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); picker.visible = false; matches = [];
       } else if (matches.length && (key.name === "up" || key.name === "down")) {
-        key.preventDefault(); selected = (selected + (key.name === "up" ? -1 : 1) + matches.length) % matches.length; paint();
+        key.preventDefault();
+        selected = selected < 0 ? (key.name === "up" ? matches.length - 1 : 0)
+          : (selected + (key.name === "up" ? -1 : 1) + matches.length) % matches.length;
+        paint();
       } else if (matches.length && (key.name === "tab" || (key.name === "return" && !key.shift && !key.ctrl && !key.meta))) {
         key.preventDefault(); void accept(key.name === "return");
       }

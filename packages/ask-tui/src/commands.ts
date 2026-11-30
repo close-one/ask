@@ -36,6 +36,11 @@ export function commandPaths(text: string): string[] {
   return [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3]!);
 }
 
+export function threadContextSummary(chat: TuiChat): string {
+  const names = (paths: readonly string[]) => paths.map(terminalField).join(", ") || "none";
+  return `Attachments: ${names(chat.attachmentPaths)}\nExcluded: ${names(chat.excludedFilePaths)}\nSkills: ${names(chat.activeSkillNames)}`;
+}
+
 export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   quit(): void; clear(): void; review(paths: readonly string[]): void; copy(text: string | null): void;
   addText(text: string, color?: string): void; openManager(mode: ManagerMode, query?: string): void;
@@ -55,7 +60,7 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
     await chat.switchThread(text.slice(7).trim());
     actions.clear();
     actions.restored?.();
-    actions.addText(`Thread: ${terminalField(chat.threadName!)}\nAttachments: ${chat.attachmentPaths.map(terminalField).join(", ") || "none"}\nExcluded: ${chat.excludedFilePaths.map(terminalField).join(", ") || "none"}\nSkills: ${chat.activeSkillNames.map(terminalField).join(", ") || "none"}`);
+    actions.addText(`Thread: ${terminalField(chat.threadName!)}\n${threadContextSummary(chat)}`);
   }
   else if (/^\/rename(?:\s|$)/.test(text)) {
     const name = text.slice(7).trim();

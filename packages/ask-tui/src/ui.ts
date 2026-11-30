@@ -10,7 +10,7 @@ import { createTranscript } from "./transcript.ts";
 import type { UpdateAction } from "./update-panel.ts";
 import { createClipboardController, type ClipboardFactory } from "./clipboard.ts";
 import { createCompletion, type UIState } from "./completion.ts";
-import { dispatchCommand } from "./commands.ts";
+import { dispatchCommand, threadContextSummary } from "./commands.ts";
 
 export { TUI_HELP } from "./commands.ts";
 export { SIDEBAR_MIN_WIDTH, SIDEBAR_MIN_COLUMNS, CHAT_MIN_COLUMNS } from "./layout.ts";
@@ -51,7 +51,12 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     theme.select(name, mode); view.updateStyle(); paintTheme();
   }
   function refreshSummary() {
-    if (state.alive) layout.refreshSummary(chat.sessionStats, chat.activeSkillNames, chat.pendingCount, chat.threadName);
+    if (state.alive) {
+      const stats = chat.sessionStats;
+      // Before context is collected, show the selected paths without expanding folders or reading files.
+      layout.refreshSummary({ ...stats, files: stats.files.length ? stats.files : chat.attachmentPaths },
+        chat.activeSkillNames, chat.pendingCount, chat.threadName);
+    }
   }
   function addText(content: string, color?: string) { if (state.alive) view.addText(content, color); }
   function addCompaction(summary: string) { if (state.alive) view.addCompaction(summary); }
@@ -230,9 +235,10 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
   addText("Ask a question or discuss a function. Attach @files or @folders anywhere.\nSuggested <update> blocks become reviewable diffs, never automatic writes. /help for commands.");
   if (chat.resumedThreadName !== null) {
     addText(`Resumed saved thread: ${terminalField(chat.resumedThreadName)}`, ASK_PALETTE.accent);
+    addText(threadContextSummary(chat));
   }
   for (const notice of options.notices ?? []) addText(notice, "#fcd34d");
-  if (chat.activeSkillNames.length) addText(`Active skills: ${chat.activeSkillNames.map(terminalField).join(", ")}`);
+  if (chat.resumedThreadName === null && chat.activeSkillNames.length) addText(`Active skills: ${chat.activeSkillNames.map(terminalField).join(", ")}`);
   restoreTranscript();
   refreshSummary();
   return {

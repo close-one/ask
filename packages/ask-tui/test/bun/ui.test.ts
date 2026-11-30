@@ -41,6 +41,49 @@ test("resuming a thread restores every History compacted divider in order", asyn
   assert.match(frame, /first reply[\s\S]*History compacted[\s\S]*first summary[\s\S]*second reply[\s\S]*History compacted[\s\S]*second summary/);
 });
 
+test("resuming a thread shows saved attachments and exclusions before the first request", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-resume-selection-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const requests: OneShotRequest[] = [];
+  const client: ChatClient = { chat: { completions: { async create(request) {
+    requests.push(request);
+    return { id: "test", object: "chat.completion", created: 0, model: "stub",
+      choices: [{ index: 0, finish_reason: "stop", logprobs: null,
+        message: { role: "assistant", content: "Answer", refusal: null } }],
+    };
+  } } } };
+  await mkdir(path.join(cwd, "src"));
+  await writeFile(path.join(cwd, "src", "excluded.ts"), "excluded contents");
+  await writeFile(path.join(cwd, "notes.txt"), "old contents");
+  const saved = new TuiChat(client, { cwd, env });
+  await saved.newThread("work");
+  await saved.attach("notes.txt");
+  await saved.attach("src");
+  await saved.detach("src/excluded.ts");
+
+  const chat = await TuiChat.launch(client, { cwd, env });
+  const setup = await createTestRenderer({ width: 140, height: 42, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "stub");
+  await setup.flush();
+  const frame = setup.captureCharFrame();
+  assert.match(frame, /Attachments: notes\.txt, src/);
+  assert.match(frame, /Excluded: src\/excluded\.ts/);
+  assert.match(frame, /Files referenced \(2\)/);
+  assert.match(frame, /• notes\.txt/);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(chat.sessionStats.files, [], "saved reference paths are not collected files");
+
+  await writeFile(path.join(cwd, "notes.txt"), "updated contents");
+  ui.input.setText("Explain the notes"); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+  await waitUntilIdle(ui);
+  assert.equal(requests.length, 1);
+  const message = requests[0]?.messages.at(-1)?.content;
+  assert.match(String(message), /updated contents/);
+  assert.doesNotMatch(String(message), /excluded contents/);
+});
+
 test("Up/Down recalls only active user prompts, restores the draft and never submits on recall", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-recall-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

@@ -73,9 +73,9 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
     const name = target === TEMPORARY_RESET_TARGET ? null : target;
     const { current, startError } = await chat.resetThread(name);
     if (current) actions.clear();
-    actions.addText(name === null ? "Temporary chat discarded." : `Deleted thread: ${terminalField(name)}.`);
+    actions.addText(name === null ? "Temporary chat discarded. The new chat is temporary." : `Deleted thread: ${terminalField(name)}.`);
     if (startError) actions.addText(`Could not save a new thread: ${terminalField(startError)}. The new chat is temporary.`, "#fcd34d");
-    else if (current) actions.addText(`Created thread: ${terminalField(chat.threadName!)}.`);
+    else if (current && name !== null) actions.addText(`Created thread: ${terminalField(chat.threadName!)}.`);
   }
   else if (/^\/new(?:\s|$)/.test(text)) {
     await chat.newThread(text.slice(4).trim() || undefined);

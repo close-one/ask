@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,6 +16,7 @@ import {
   readThread, sessionBackupPath, sessionPath,
 } from "@codehaus-au/ask/internal/session";
 import { dispatchCommand } from "../src/commands.ts";
+import { TEMPORARY_RESET_TARGET } from "../src/picker.ts";
 
 function block(target: string, search: string, replacement: string) {
   return `<update path=${JSON.stringify(target)}>\n<<<<<<< SEARCH\n${search}\n=======\n${replacement}\n>>>>>>> REPLACE\n</update>`;
@@ -34,6 +35,40 @@ function clientWith(answers: { text: string; reason?: string; usage?: { prompt_t
     } as ChatCompletion;
   } } } };
   return { client, requests };
+}
+
+for (const disable of ["--no-session", "ASK_SESSION=0"]) {
+  test(`/reset keeps a chat started with ${disable} temporary`, async t => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-reset-temporary-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+    const { client, requests } = clientWith([{ text: "old reply" }, { text: "new reply" }]);
+    const saved = await TuiChat.launch(client, { cwd, env }, { newThread: true });
+    const name = saved.threadName!;
+    const file = sessionPath({ scope: cwd, name, env });
+    const before = await readFile(file, "utf8");
+    const chat = await TuiChat.launch(client, { cwd, env: disable === "ASK_SESSION=0" ? { ...env, ASK_SESSION: "0" } : env },
+      { noSession: disable === "--no-session" });
+    await chat.submit("old prompt");
+
+    let clears = 0;
+    const output: string[] = [];
+    await dispatchCommand(`/reset ${TEMPORARY_RESET_TARGET}`, chat, {
+      clear() { clears++; }, addText(text) { output.push(text); },
+      quit() {}, review() {}, copy() {}, openManager() {}, rejected() {}, applied() {}, compacted() {},
+    });
+    assert.equal(clears, 1);
+    assert.deepEqual(chat.transcriptTurns, []);
+
+    assert.equal((await chat.submit("new prompt")).text, "new reply");
+    assert.deepEqual(await readdir(path.dirname(file)), [path.basename(file)]);
+    assert.equal(await readFile(file, "utf8"), before);
+    assert.equal(await readCurrentSession(cwd, env), name);
+    assert.equal(chat.threadName, null);
+    assert.deepEqual(chat.prompts, ["new prompt"]);
+    assert.equal(requests[1]?.messages.length, 2);
+    assert.match(output.join("\n"), /The new chat is temporary/);
+  });
 }
 
 test("/session inspects temporary and saved threads without requests or writes", async t => {

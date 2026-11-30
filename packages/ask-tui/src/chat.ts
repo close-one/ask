@@ -204,6 +204,7 @@ export class TuiChat {
       if (!current) return { current };
       this.resetMemory();
       this.named = false; this.revision = null; this.unsaved = false;
+      if (name === null) return { current };
     } finally { this.busy = false; }
     try {
       await this.newThread();

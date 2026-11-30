@@ -79,7 +79,35 @@ test("TUI launch uses the shared default thread unless sessions are disabled", a
   const resumed = await TuiChat.launch(client, { cwd, env });
   assert.equal(resumed.threadName, "work");
   assert.equal(resumed.resumedThreadName, "work", "an existing empty thread still counts as resumed");
-  assert.equal((await TuiChat.launch(client, { cwd, env: { ...env, ASK_SESSION: "override" } })).threadName, "override");
+});
+
+test("TUI launch with ASK_SESSION opens or creates a thread without selecting it for other shells", async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-launch-override-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ASK_STATE_DIR: path.join(cwd, "state") };
+  const client = createClient({ apiKey: "test" });
+  const options = { cwd, env };
+  const override = { cwd, env: { ...env, ASK_SESSION: "private" } };
+  const key = { scope: cwd, name: "private", env };
+
+  const work = new TuiChat(client, options);
+  await work.newThread("work");
+  const created = await TuiChat.launch(client, override);
+  assert.equal(created.threadName, key.name);
+  assert.equal(created.resumedThreadName, null);
+  assert.deepEqual((await readThread(key)).session?.turns, []);
+  assert.equal(await readCurrentSession(cwd, env), "work");
+
+  await writeFile(path.join(cwd, "private.txt"), "private attachment");
+  await created.attach("private.txt");
+  const resumed = await TuiChat.launch(client, override);
+  assert.equal(resumed.resumedThreadName, key.name);
+  assert.deepEqual(resumed.attachmentPaths, ["private.txt"]);
+  assert.equal(await readCurrentSession(cwd, env), "work");
+  assert.deepEqual((await TuiChat.launch(client, options)).attachmentPaths, []);
+
+  await resumed.switchThread(key.name);
+  assert.equal(await readCurrentSession(cwd, env), key.name, "explicit selection updates the pointer");
 });
 
 test("TUI launch leaves an expired thread untouched until explicit selection or an update", async t => {

@@ -124,7 +124,10 @@ export class TuiChat {
       await chat.newThread();
     } else if (!startup.noSession && env["ASK_SESSION"] !== "0") {
       const name = await resolveSessionName(chat.scope, undefined, env);
-      if (await chat.openThread("/switch", name, { refreshExisting: false })) chat.resumedAtLaunch = name;
+      // An environment override selects a thread only for this invocation.
+      if (await chat.openThread("/switch", name, { refreshExisting: false, selectOnCreate: env["ASK_SESSION"] !== name })) {
+        chat.resumedAtLaunch = name;
+      }
     }
     return chat;
   }
@@ -273,7 +276,7 @@ export class TuiChat {
     } finally { this.busy = false; }
   }
 
-  private async openThread(command: "/switch" | "/new", name: string, { refreshExisting = true } = {}): Promise<boolean> {
+  private async openThread(command: "/switch" | "/new", name: string, { refreshExisting = true, selectOnCreate = true } = {}): Promise<boolean> {
     if (!isValidSessionName(name)) throw new Error(`Usage: ${command} <thread-name> (letters, digits, dot, dash, underscore; 1–64 characters).`);
     if (this.busy) throw new Error("Finish the current request or write before changing threads.");
     if (command === "/switch" && this.pending.length) throw new Error("Resolve pending edits before switching.");
@@ -292,7 +295,7 @@ export class TuiChat {
       if (!next || refreshExisting) {
         next = { ...(next ?? (carry ? { ...this.record, selection: this.selection() } : emptySession(this.scope, name))),
           name, updatedAt: new Date().toISOString() };
-        revision = await commitThread(key, next, revision, "select");
+        revision = await commitThread(key, next, revision, destination.session || selectOnCreate ? "select" : undefined);
       }
       this.resetMemory();
       this.record = next; this.named = true; this.revision = revision; this.unsaved = false;

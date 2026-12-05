@@ -794,7 +794,7 @@ export interface ModelRoute {
   readonly apiKeySetting: string;
 }
 
-export interface ModelChoice { readonly id: string; readonly label: string }
+export interface ModelChoice { readonly id: string; readonly label: string; readonly name?: string }
 
 export function selectedModel(loaded: LoadedSettings): string {
   return loaded.settings.model ?? DEFAULT_MODEL;
@@ -823,7 +823,10 @@ export function modelChoices(loaded: LoadedSettings, current = selectedModel(loa
     const provider = loaded.settings.providers[prefix]!;
     const key = id.slice(prefix.length + 1);
     const entry = modelEntry(provider, key);
-    if (key && !entry?.disabled) choices.push({ id, label: `${provider.name ?? prefix} / ${entry?.name ?? key}` });
+    if (key && !entry?.disabled) {
+      const name = entry?.name;
+      choices.push({ id, label: `${provider.name ?? prefix} / ${name ?? key}`, ...(name ? { name } : {}) });
+    }
   }
   return choices;
 }

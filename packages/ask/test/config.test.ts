@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
-  ConfigFileError, describeSettings, flagLayer, loadSettings, parseJsonc, resolveModel, saveGlobalSetting, schemaUrl, setTopLevelKey,
+  ConfigFileError, describeSettings, flagLayer, loadSettings, modelChoices, parseJsonc, resolveModel, saveGlobalSetting, schemaUrl, setTopLevelKey,
   trustProject, untrustProject,
 } from "../src/config.ts";
 
@@ -201,6 +201,7 @@ test("named provider settings merge by ID without inheriting the legacy endpoint
     apiKeySetting: "providers.acme.settings.apiKey",
   });
   assert.equal(loaded.settings.providers["acme"]?.models?.["obsolete"], undefined);
+  assert.deepEqual(modelChoices(loaded, undefined, env), [{ id: "acme/org/muse", label: "Acme / Muse", name: "Muse" }]);
   assert.match(describeSettings(loaded), /providers\.acme\.settings\.apiKey = \(set\)  \(global ask\.json\)/);
   assert.doesNotMatch(describeSettings(loaded), /acme-key|legacy-key/);
 

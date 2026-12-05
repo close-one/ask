@@ -178,9 +178,10 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
         matches = threadItems(command[2]!.trim(), pickingReset);
       } else if (command[1] === "model") {
         mode = "models";
-        matches = filterPopupItems(chat.availableModels().map(({ id, label }) => ({
-          kind: "model", value: id, label: `${id === chat.currentModel ? "✓ " : "  "}${id}`,
-          description: label === id ? "" : label,
+        matches = filterPopupItems(chat.availableModels().map(({ id, name }) => ({
+          kind: "model", value: id,
+          label: `${id === chat.currentModel ? "✓ " : "  "}${name && name !== id ? `${name} (${id})` : id}`,
+          description: "",
         })), command[2]!);
       } else if (command[1] === "theme") {
         mode = "themes"; startingThemePicker = themeBeforePreview === null;

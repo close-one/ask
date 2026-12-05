@@ -12,6 +12,7 @@ import type {
 } from "openai/resources/chat/completions";
 
 export const DEFAULT_MODEL = "gpt-4o-mini";
+export const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 /**
  * The model is told its own situation, because not knowing it produces useless
  * answers: "let me check refs.ts" or a clarifying question, neither of which can
@@ -123,6 +124,11 @@ export function isInsecureHttpEndpoint(baseURL: string | undefined): boolean {
   }
 }
 
+/** A TUI launch can authorize only its initial remote HTTP destination. */
+export function endpointPermission(startupURL: string | undefined, allowInsecureHttp: boolean): (url: string | undefined) => boolean {
+  return (url) => !isInsecureHttpEndpoint(url) || (allowInsecureHttp && url === startupURL);
+}
+
 export function createClient({
   apiKey,
   baseURL,
@@ -141,7 +147,7 @@ export function createClient({
   // Pass every connection value explicitly: the SDK would otherwise read
   // OPENAI_* variables itself, bypassing the configuration's precedence.
   const client = new OpenAI({
-    apiKey, baseURL: baseURL ?? "https://api.openai.com/v1",
+    apiKey, baseURL: baseURL ?? DEFAULT_BASE_URL,
     organization: organization ?? null, project: project ?? null,
     timeout: timeoutMs, maxRetries,
   });

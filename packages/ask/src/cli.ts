@@ -20,6 +20,7 @@ import {
   createClient,
   isInsecureHttpEndpoint,
   isLoopbackEndpoint,
+  DEFAULT_BASE_URL,
   DEFAULT_MODEL,
   DEFAULT_SYSTEM,
   type TokenField,
@@ -52,6 +53,7 @@ import {
   trustProject,
   untrustProject,
   type LoadedSettings,
+  type ModelRoute,
 } from "./config.ts";
 import { legacyEnvNotice } from "./env.ts";
 import { loadInstructions, renderInstructions, type InstructionFile } from "./instructions.ts";
@@ -212,7 +214,7 @@ Options
       --session-max-tokens <n>
                             prune oldest turns past this budget (default ${DEFAULT_SESSION_MAX_TOKENS})
       --show-context        print what would be attached, then exit
-      --dry-run             print the request JSON, then exit
+      --dry-run             print request JSON (stdout) and destination (stderr)
       --json                print the result as JSON
   -q, --quiet               no stderr footer
   -V, --version             print the version
@@ -271,7 +273,8 @@ function checkEndpoint(baseURL: string | undefined, allowInsecureHttp: boolean):
 }
 
 /** Say where a key can go, and what is no longer read, so a missing key is not a dead end. */
-async function missingKeyError(loaded: LoadedSettings, keySetting: string): Promise<ConfigError> {
+async function missingKeyError(loaded: LoadedSettings, { apiKeySetting: keySetting, retargeted }: ModelRoute): Promise<ConfigError> {
+  if (retargeted) return new ConfigError("no API key: --base-url changes the destination; pass --api-key for the new URL (inherited credentials are not sent).");
   // .env files that earlier versions read: the working directory and install location.
   const legacy = await legacyEnvNotice([
     path.join(process.cwd(), ".env"), path.resolve(HERE, "..", "..", ".env"), path.resolve(HERE, "..", ".env"),
@@ -284,6 +287,15 @@ async function missingKeyError(loaded: LoadedSettings, keySetting: string): Prom
       pairing.map((note) => `\n${note}`).join("") + (legacy ? `\n${legacy}` : "") +
       "\nRun ask --show-config to see where each setting comes from.",
   );
+}
+
+function printDryRunDestination(route: ModelRoute): void {
+  let destination = "(invalid endpoint URL)";
+  try {
+    const url = new URL(route.endpoint.url ?? DEFAULT_BASE_URL);
+    if (url.protocol === "http:" || url.protocol === "https:") destination = `${url.origin}${url.pathname}`;
+  } catch { /* never echo an unparseable URL that might contain credentials */ }
+  process.stderr.write(`-- destination: ${terminalField(destination)} (provider: ${terminalField(route.provider ?? "legacy endpoint")})\n`);
 }
 
 function numberOption(raw: string | undefined, name: string): number | undefined {
@@ -738,7 +750,7 @@ async function main(argv: string[]): Promise<number> {
   }
   for (const note of loaded.notes) {
     // A refused file can hold credentials someone else edited: never silenced.
-    if (!bool("quiet") || note.startsWith("not reading")) status.note(`-- ${note}`);
+    if (!bool("quiet") || note.startsWith("not reading") || note.includes("run ask /trust again to authorize")) status.note(`-- ${note}`);
   }
   const settings = loaded.settings;
   // Personal instructions are defaults; repository-selected prompt content
@@ -906,7 +918,8 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    const { model, endpoint, apiKeySetting } = resolveModel(loaded);
+    const route = resolveModel(loaded);
+    const { model, endpoint } = route;
     const compactBaseURL = endpoint.url;
     const compactRequest = buildCompactionRequest(existing, {
       model,
@@ -917,12 +930,13 @@ async function main(argv: string[]): Promise<number> {
     });
 
     if (bool("dry-run")) {
+      printDryRunDestination(route);
       printJson(compactRequest);
       return 0;
     }
 
     checkEndpoint(compactBaseURL, bool("allow-insecure-http"));
-    if (!endpoint.apiKey && !isLoopbackEndpoint(compactBaseURL)) throw await missingKeyError(loaded, apiKeySetting);
+    if (!endpoint.apiKey && !isLoopbackEndpoint(compactBaseURL)) throw await missingKeyError(loaded, route);
 
     const before = sessionTokens(existing);
     const compactClient = createClient({
@@ -1140,7 +1154,8 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
-  const { model, label, endpoint, apiKeySetting } = resolveModel(loaded);
+  const route = resolveModel(loaded);
+  const { model, label, endpoint } = route;
   const baseURL = endpoint.url;
   const request = buildRequest({
     prompt,
@@ -1154,6 +1169,7 @@ async function main(argv: string[]): Promise<number> {
   });
 
   if (bool("dry-run")) {
+    printDryRunDestination(route);
     printJson(request);
     return 0;
   }
@@ -1161,7 +1177,7 @@ async function main(argv: string[]): Promise<number> {
   checkEndpoint(baseURL, bool("allow-insecure-http"));
 
   const apiKey = endpoint.apiKey;
-  if (!apiKey && !isLoopbackEndpoint(baseURL)) throw await missingKeyError(loaded, apiKeySetting);
+  if (!apiKey && !isLoopbackEndpoint(baseURL)) throw await missingKeyError(loaded, route);
 
   const client = createClient({
     apiKey, baseURL, organization: endpoint.organization, project: endpoint.project, timeoutMs,

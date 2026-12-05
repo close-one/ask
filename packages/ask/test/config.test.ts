@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
   ConfigFileError, describeSettings, flagLayer, loadModelSelection, loadSettings, modelChoices, parseJsonc, resolveModel,
-  saveGlobalSetting, saveModelSelection, schemaUrl, selectModel, setTopLevelKey, trustProject, untrustProject,
+  saveGlobalSetting, saveModelSelection, schemaUrl, selectModel, setTopLevelKey, trustFile, trustProject, untrustProject,
 } from "../src/config.ts";
 
 /** A sandbox with separate global, custom and project directories (not a Git repo). */
@@ -225,6 +225,7 @@ test("named provider settings merge by ID without inheriting the legacy endpoint
     model: "org/muse", label: "Acme / Muse", contextWindow: undefined,
     endpoint: { url: "https://acme.test/v1", apiKey: "acme-key" },
     apiKeySetting: "providers.acme.settings.apiKey",
+    provider: "acme",
   });
   assert.equal(loaded.settings.providers["acme"]?.models?.["obsolete"], undefined);
   assert.deepEqual(modelChoices(loaded, undefined, env), [{ id: "acme/org/muse", label: "Acme / Muse", name: "Muse" }]);
@@ -363,7 +364,7 @@ test("an untrusted project cannot set the endpoint or use {env:}; trust allows b
   await assert.rejects(trustProject(project, env), /no project config/);
 });
 
-test("a layer that moves the endpoint does not inherit another endpoint's key, except from a flag", async (t) => {
+test("a layer or flag that moves the endpoint does not inherit another endpoint's credentials", async (t) => {
   const { global, custom, project, env, write } = await sandbox(t);
   await write(path.join(global, "ask.json"), { endpoint: { url: "https://personal.test/v1", apiKey: "personal-key", organization: "org" } });
   await write(path.join(custom, "ask.json"), { endpoint: { url: "https://work.test/v1" } });
@@ -376,7 +377,34 @@ test("a layer that moves the endpoint does not inherit another endpoint's key, e
   assert.equal(same.settings.endpoint.apiKey, "personal-key", "the same URL keeps its key");
 
   const flagged = await loadSettings({ cwd: project, env, flags: flagLayer([["--base-url", "https://other.test/v1", ["endpoint", "url"]]]) });
-  assert.equal(flagged.settings.endpoint.apiKey, "personal-key", "an explicit --base-url uses the effective key");
+  assert.deepEqual(flagged.settings.endpoint, { url: "https://other.test/v1" });
+  assert.equal(resolveModel(flagged).retargeted, true);
+  const sameFlag = await loadSettings({ cwd: project, env, flags: flagLayer([["--base-url", "https://personal.test/v1", ["endpoint", "url"]]]) });
+  assert.equal(resolveModel(sameFlag).endpoint.apiKey, "personal-key");
+});
+
+test("pre-provider trust preserves legacy permissions but does not authorize providers or route switches", async (t) => {
+  const { global, project, env, write } = await sandbox(t);
+  env["PROJECT_KEY"] = "legacy-project-key";
+  await write(path.join(global, "ask.json"), { model: "legacy", providers: { personal: { settings: { baseURL: "https://personal.test/v1" } } } });
+  await write(path.join(project, "ask.json"), {
+    endpoint: { url: "https://legacy.test/v1", apiKey: "{env:PROJECT_KEY}" },
+    providers: { personal: { settings: { baseURL: "https://project.test/v1", apiKey: "{env:PROJECT_KEY}" } } },
+    model: "personal/model",
+  });
+  const { root } = await trustProject(project, env);
+  const store = JSON.parse(await readFile(trustFile(env), "utf8"));
+  delete store.projects[root].providerTrustVersion;
+  await write(trustFile(env), store);
+
+  const options = { cwd: project, env };
+  const oldTrust = await loadSettings(options);
+  assert.equal(oldTrust.settings.model, "legacy");
+  assert.equal(oldTrust.settings.endpoint.apiKey, "legacy-project-key");
+  assert.equal(oldTrust.settings.providers["personal"]?.settings?.baseURL, "https://personal.test/v1");
+  assert.match(oldTrust.notes.join("\n"), /ignored providers.*ask \/trust again[\s\S]*ignored model.*ask \/trust again/);
+  await trustProject(project, env);
+  assert.deepEqual(resolveModel(await loadSettings(options)).endpoint, { url: "https://project.test/v1", apiKey: "legacy-project-key" });
 });
 
 test("files are validated: types, unknown keys, misplaced sections, duplicates and permissions", async (t) => {

@@ -157,8 +157,9 @@ named OpenAI-compatible provider. For example:
   referenced in `settings.apiKey` (e.g. `ACME_API_KEY`). If a config layer changes
   a provider's `baseURL`, it must also supply the key there rather than inherit
   the previous URL's key. `baseUrl` is accepted as an alias for `baseURL`.
-  `--base-url` and `--api-key` explicitly override the
-  selected connection, including for named providers.
+  `--base-url` and `--api-key` explicitly override the selected connection.
+  Changing the URL with `--base-url` drops inherited credentials. Pass
+  `--api-key` for the new URL if it isn't a loopback endpoint.
 
 `ask /model` lists locally known models (no provider discovery). `ask /model
 <name>` saves a selection for this project without making a request. The saved
@@ -238,14 +239,16 @@ ask /untrust    # withdraws it
 ```
 
 Trust is stored with a hash of the files, so any change (say, after `git pull`)
-needs `ask /trust` again.
+needs `ask /trust` again. Trust records made before provider authorization was
+added still cover legacy settings, but require `ask /trust` again to configure
+or switch providers.
 
 **Safety checks.** A config file that every user can write, or that another
 user owns, is not read, and that is always reported. Wrong types are errors that
 name the file and setting; unknown settings are reported and ignored. If a layer
 changes `endpoint.url` without setting `apiKey`, a lower layer's key is not
-reused, so a key never follows a URL chosen somewhere else (`--base-url` on the
-command line is the exception: it keeps the effective key). Resetting the URL
+reused. A `--base-url` pointing somewhere else also drops inherited credentials,
+including those from a saved provider selection. Resetting the URL
 with `null` also drops foreign credentials when returning to the default OpenAI
 endpoint. `ask.json` and `ask.jsonc` are treated as credential files and excluded
 from attachments and automatic instructions, including through symlinks. The
@@ -587,7 +590,7 @@ when Git cannot verify the undo copy.
 | `--all-matches` | attach every search match instead of the single best one |
 | `--include-secrets` | stop skipping `.env`, `ask.json(c)`, `*.pem`, key-ish files |
 | `--show-context` | list attachments and exit |
-| `--dry-run` | print the request JSON and exit |
+| `--dry-run` | print the exact request JSON to stdout and the provider and redacted destination to stderr, even with `--quiet`; make no request |
 | `--json` | machine-readable result (text, usage, attachments) |
 | `-q, --quiet` | drop the stderr footer |
 | `--raw` | skip Markdown rendering; terminal control sanitisation still applies on a TTY |

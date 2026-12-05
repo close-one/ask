@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createClient, isInsecureHttpEndpoint, isLoopbackEndpoint } from "@codehaus-au/ask/internal/chat";
+import { createClient, endpointPermission, isLoopbackEndpoint } from "@codehaus-au/ask/internal/chat";
 import { describeSettings, flagLayer, globalConfigDir, loadModelSelection, loadSettings, modelChoices, resolveModel, saveGlobalSetting, selectedModel, selectModel, type ModelRoute } from "@codehaus-au/ask/internal/config";
 import { legacyEnvNotice } from "@codehaus-au/ask/internal/env";
 import { loadInstructions, renderInstructions } from "@codehaus-au/ask/internal/instructions";
@@ -128,12 +128,14 @@ async function main() {
     }
   }
   const lifetime = new AbortController();
-  const connect = async ({ endpoint, apiKeySetting }: ModelRoute) => {
+  const permitsEndpoint = endpointPermission(route.endpoint.url, values["allow-insecure-http"] === true);
+  const connect = async ({ endpoint, apiKeySetting, retargeted }: ModelRoute) => {
     const { apiKey, url: baseURL, organization, project } = endpoint;
-    if (isInsecureHttpEndpoint(baseURL) && !values["allow-insecure-http"]) {
-      throw new Error("Refusing unencrypted remote HTTP; use HTTPS or explicitly pass --allow-insecure-http.");
+    if (!permitsEndpoint(baseURL)) {
+      throw new Error("Refusing unencrypted remote HTTP; use HTTPS or launch with this model and --allow-insecure-http to authorize its startup URL.");
     }
     if (!apiKey && !isLoopbackEndpoint(baseURL)) {
+      if (retargeted) throw new Error("no API key: --base-url changes the destination; pass --api-key for the new URL (inherited credentials are not sent).");
       // .env files that earlier versions read: the working directory and install location.
       const here = path.dirname(fileURLToPath(import.meta.url));
       const legacy = await legacyEnvNotice([path.join(cwd, ".env"), path.resolve(here, "..", "..", ".env"), path.resolve(here, "..", ".env")]);

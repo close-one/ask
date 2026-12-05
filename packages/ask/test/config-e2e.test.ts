@@ -57,7 +57,8 @@ for (const layout of ["src", "dist/src"]) {
     assert.equal(request.messages[0]?.content, "project-system");
     assert.match(stderr, /ignored endpoint .*ask \/trust/);
     assert.doesNotMatch(`${stdout}${stderr}`, /private-|repository-/);
-    assert.equal((await runCli(entry, ["--quiet", "--dry-run", "hello"], cwd, env)).stderr, "");
+    assert.equal((await runCli(entry, ["--quiet", "--dry-run", "hello"], cwd, env)).stderr,
+      "-- destination: https://api.openai.com/v1 (provider: legacy endpoint)\n");
 
     await writeFile(path.join(cwd, "sample.ts"), "const safe = true;");
     await symlink("ask.json", path.join(cwd, "config-alias.txt"));

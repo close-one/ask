@@ -460,6 +460,9 @@ entries. Use **↑/↓** and **Enter** to switch, or type `/model <name>` direct
 Switching changes the provider and model for this run without clearing history;
 the next request sends that history to the selected provider. To switch providers
 after launching with `--base-url` or `--api-key`, relaunch without those overrides.
+If you change the destination with `--base-url`, pass `--api-key` for the new URL
+unless it is loopback. `--allow-insecure-http` only authorizes the exact remote
+HTTP URL selected at launch, not any other destination you switch to later.
 
 `/sessions` lists saved threads in this repository. Enter `/switch` to browse them: **↑/↓** highlights a thread,
 **Enter** opens it, and **Esc** closes the picker. Typing `/switch work`

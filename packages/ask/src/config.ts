@@ -29,7 +29,7 @@ import { constants, type Stats } from "node:fs";
 import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { DEFAULT_MODEL } from "./chat.ts";
+import { DEFAULT_BASE_URL, DEFAULT_MODEL } from "./chat.ts";
 import { gitRoot } from "./git.ts";
 import { stateDir } from "./session.ts";
 import { terminalField } from "./terminal.ts";
@@ -543,7 +543,8 @@ export async function saveGlobalSetting(
 // ---------------------------------------------------------------------------
 // Trust
 
-interface TrustStore { version: 1; projects: Record<string, { hash: string; files: string[] }> }
+const PROVIDER_TRUST_VERSION = 1;
+interface TrustStore { version: 1; projects: Record<string, { hash: string; files: string[]; providerTrustVersion?: number }> }
 
 export function trustFile(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(stateDir(env), "trust.json");
@@ -584,7 +585,10 @@ export async function trustProject(cwd: string, env: NodeJS.ProcessEnv = process
     if (layer) restrict(layer.data, path.relative(root, file), unlocks);
   }
   const store = await readTrust(env);
-  store.projects[root] = { hash: await hashFiles(root, files), files: files.map((file) => path.relative(root, file)) };
+  store.projects[root] = {
+    hash: await hashFiles(root, files), files: files.map((file) => path.relative(root, file)),
+    providerTrustVersion: PROVIDER_TRUST_VERSION,
+  };
   await writeTrust(store, env);
   return { root, files, unlocks: unlocks.map((note) => note.replace(/ \(.*\)$/, "")) };
 }
@@ -614,6 +618,8 @@ export interface LayerInfo {
   readonly files: readonly string[];
   /** Project layers only: whether `ask /trust` covers the current files. */
   readonly trusted?: boolean;
+  /** Old project trust records don't authorize provider changes. */
+  readonly providersTrusted?: boolean;
 }
 
 /** One instruction file or glob, with where it came from. */
@@ -637,6 +643,8 @@ export interface LoadedSettings {
   readonly layers: readonly LayerInfo[];
   /** Ignored settings, refused files, unknown keys and the like. */
   readonly notes: readonly string[];
+  /** Legacy destination before applying an explicit --base-url. */
+  readonly legacyBaseURLBeforeFlags?: string;
   readonly projectRoot: string;
   /** Instruction files in precedence order (lowest first), not yet read. */
   readonly instructions: readonly InstructionEntry[];
@@ -764,12 +772,13 @@ function pairEndpoint(target: Plain, layer: Plain, label: string, sources: Map<s
     for (const key of keys) {
       if (next[key] !== undefined || current[key] === undefined) continue;
       const name = `${prefix}.${key}`;
-      notes.push(`${label} changes ${prefix}.${urlKey}, so ${name} from ${sources.get(name)} is not used; set ${name} in the same place`);
+      const advice = label === "flag" && key === "apiKey" ? "pass --api-key for the new URL" : `set ${name} in the same place`;
+      notes.push(`${label} changes ${prefix}.${urlKey}, so ${name} from ${sources.get(name)} is not used; ${advice}`);
       delete current[key];
       sources.delete(name);
     }
   };
-  pair(next, current, "endpoint", "url", ["apiKey", "organization", "project"], "https://api.openai.com/v1");
+  pair(next, current, "endpoint", "url", ["apiKey", "organization", "project"], DEFAULT_BASE_URL);
   const providers = layer["providers"];
   const previous = target["providers"];
   if (!isPlain(providers) || !isPlain(previous)) return;
@@ -792,6 +801,8 @@ export interface ModelRoute {
   readonly contextWindow: number | undefined;
   readonly endpoint: EndpointSettings;
   readonly apiKeySetting: string;
+  readonly provider?: string;
+  readonly retargeted?: true;
 }
 
 export interface ModelChoice { readonly id: string; readonly label: string; readonly name?: string }
@@ -901,9 +912,12 @@ export function resolveModel(loaded: LoadedSettings): ModelRoute {
   const selection = selectedModel(loaded);
   const id = configuredProvider(loaded, selection);
   if (!id) {
+    const retargeted = sources.get("endpoint.url") === "flag" &&
+      (settings.endpoint.url ?? DEFAULT_BASE_URL) !== (loaded.legacyBaseURLBeforeFlags ?? DEFAULT_BASE_URL);
     return {
       model: selection, label: selection, contextWindow: settings.tui.contextWindow,
       endpoint: settings.endpoint, apiKeySetting: "endpoint.apiKey",
+      ...(retargeted ? { retargeted: true as const } : {}),
     };
   }
   const provider = settings.providers[id]!;
@@ -915,13 +929,16 @@ export function resolveModel(loaded: LoadedSettings): ModelRoute {
     throw new ConfigFileError(`model ${terminalField(selection)} is disabled as a config default; select it explicitly with /model, --model or ASK_MODEL`);
   }
   const prefix = `providers.${id}.settings`;
-  const url = sources.get("endpoint.url") === "flag" ? settings.endpoint.url : provider.settings?.baseURL;
+  const overrideURL = sources.get("endpoint.url") === "flag";
+  const url = overrideURL ? settings.endpoint.url : provider.settings?.baseURL;
   if (!url) throw new ConfigFileError(`set ${prefix}.baseURL or pass --base-url to use ${terminalField(selection)}`);
-  const apiKey = sources.get("endpoint.apiKey") === "flag" ? settings.endpoint.apiKey : provider.settings?.apiKey;
+  const retargeted = overrideURL && url !== provider.settings?.baseURL;
+  const apiKey = sources.get("endpoint.apiKey") === "flag" ? settings.endpoint.apiKey : retargeted ? undefined : provider.settings?.apiKey;
   return {
     model: entry?.modelID ?? key, label: `${provider.name ?? id} / ${entry?.name ?? key}`,
     contextWindow: settings.tui.contextWindow ?? entry?.limit?.context,
     endpoint: apiKey === undefined ? { url } : { url, apiKey }, apiKeySetting: `${prefix}.apiKey`,
+    provider: id, ...(retargeted ? { retargeted: true as const } : {}),
   };
 }
 
@@ -984,17 +1001,17 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
   const layers: LayerInfo[] = [];
   const merged: Plain = {};
   const sources = new Map<string, string>();
-  const modelLayers: { label: string; data: Plain; trusted?: boolean }[] = [];
+  const modelLayers: { label: string; data: Plain; providersTrusted: boolean | undefined }[] = [];
   const ignoredProviders = new Set<string>();
-  const mergeLayer = (data: Plain, label: string, trusted?: boolean) => {
+  const mergeLayer = (data: Plain, label: string, providersTrusted?: boolean) => {
     const { model, ...rest } = data;
-    if (model !== undefined) modelLayers.push({ label, data: { model }, ...(trusted === undefined ? {} : { trusted }) });
+    if (model !== undefined) modelLayers.push({ label, data: { model }, providersTrusted });
     merge(merged, rest, label, sources);
   };
   const apply = (label: string, data: Plain, files: readonly string[], info: Partial<LayerInfo> = {}) => {
     const clean = dropEmpty(data);
     pairEndpoint(merged, clean, label, sources, notes);
-    mergeLayer(clean, label, info.trusted);
+    mergeLayer(clean, label, info.providersTrusted);
     layers.push({ label, files, ...info });
   };
 
@@ -1027,9 +1044,11 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
   const root = await realpath(await projectRoot(cwd)).catch(() => path.resolve(cwd));
   const files = await projectFiles(root, names);
   let trusted = false;
+  let providersTrusted = false;
   if (files.length) {
     const recorded = (await readTrust(env)).projects[root];
     trusted = recorded !== undefined && recorded.hash === await hashFiles(root, files);
+    providersTrusted = trusted && recorded?.providerTrustVersion === PROVIDER_TRUST_VERSION;
     if (recorded && !trusted) notes.push(`project config in ${terminalField(root)} changed since it was trusted; run ask /trust again to allow its endpoint, providers and {env:} settings`);
   }
   // Project instructions are the repository's content: read them, but keep an
@@ -1046,11 +1065,16 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
     const [layer] = await readDirectory(path.dirname(file), [name], notes);
     if (!layer) continue;
     const label = `project ${path.relative(root, file)}`;
-    if (!trusted && isPlain(layer.data["providers"])) {
+    if (!providersTrusted && isPlain(layer.data["providers"])) {
       for (const id of Object.keys(layer.data["providers"])) ignoredProviders.add(id);
     }
-    const data = trusted ? substitute(layer.data, env) as Plain : restrict(layer.data, label, notes);
-    apply(label, listInstructions(data, path.dirname(file), label, within, true), [file], { trusted });
+    let data: Plain;
+    if (trusted && !providersTrusted) {
+      const { providers, ...legacy } = layer.data;
+      if (providers !== undefined) notes.push(`${label}: ignored providers (run ask /trust again to authorize project providers)`);
+      data = substitute(legacy, env) as Plain;
+    } else data = trusted ? substitute(layer.data, env) as Plain : restrict(layer.data, label, notes);
+    apply(label, listInstructions(data, path.dirname(file), label, within, true), [file], { trusted, providersTrusted });
   }
   if (!dotAskAgents) await agents(path.join(root, ".ask"), "project .ask/AGENTS.md", within, true);
 
@@ -1070,9 +1094,10 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
     apply(`env ${name}`, single, []);
   }
 
+  const legacyBaseURLBeforeFlags = (merged["endpoint"] as EndpointSettings | undefined)?.url;
   if (options.flags) {
     const flags = dropEmpty(validate(scoped(options.flags), ALL, "flags", notes));
-    // Explicit on the command line: a flag URL keeps the effective key.
+    pairEndpoint(merged, flags, "flag", sources, notes);
     mergeLayer(flags, "flag");
     layers.push({ label: "flags", files: [] });
   }
@@ -1084,11 +1109,11 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
     const id = providerPrefix(model);
     return id && Object.hasOwn(providers, id) ? id : undefined;
   };
-  for (const { label, data, trusted } of modelLayers) {
+  for (const { label, data, providersTrusted: maySwitch } of modelLayers) {
     const id = providerPrefix(data["model"]);
-    if (trusted === false && (route(data["model"]) !== route(merged["model"]) ||
+    if (maySwitch === false && (route(data["model"]) !== route(merged["model"]) ||
         (id && !Object.hasOwn(providers, id) && ignoredProviders.has(id)))) {
-      notes.push(`${label}: ignored model (an untrusted project cannot change providers; see ask /trust)`);
+      notes.push(`${label}: ignored model (${trusted ? "run ask /trust again to authorize switching providers" : "an untrusted project cannot change providers; see ask /trust"})`);
       continue;
     }
     merge(merged, data, label, sources);
@@ -1103,6 +1128,7 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
       tui: (merged["tui"] ?? {}) as Settings["tui"],
     } as Settings,
     sources, layers, notes, projectRoot: root, instructions, directories,
+    ...(legacyBaseURLBeforeFlags === undefined ? {} : { legacyBaseURLBeforeFlags }),
   };
 }
 
@@ -1110,7 +1136,8 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
 export function describeSettings(loaded: LoadedSettings): string {
   const lines = ["Config layers (lowest precedence first):"];
   for (const layer of loaded.layers) {
-    const trust = layer.trusted === undefined ? "" : layer.trusted ? " (trusted)" : " (untrusted: endpoint, providers and {env:} ignored)";
+    const trust = layer.trusted === undefined ? "" : !layer.trusted ? " (untrusted: endpoint, providers and {env:} ignored)"
+      : layer.providersTrusted ? " (trusted)" : " (trusted; provider changes require ask /trust again)";
     lines.push(`  ${terminalField(layer.label)}${trust}${layer.files.length ? `: ${layer.files.map(terminalField).join(", ")}` : ""}`);
   }
   lines.push("", "Settings:");

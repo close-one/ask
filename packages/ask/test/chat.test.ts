@@ -6,12 +6,27 @@ import {
   askOnce,
   buildRequest,
   createClient,
+  endpointPermission,
   isInsecureHttpEndpoint,
   isLoopbackEndpoint,
   tokenLimitField,
   type ChatClient,
   type OneShotRequest,
 } from "../src/chat.ts";
+
+test("TUI HTTP authorization is bound to the exact startup URL", () => {
+  const remote = "http://remote.test/v1";
+  const other = "http://remote.test/other";
+  assert.equal(endpointPermission(remote, true)(remote), true);
+  assert.equal(endpointPermission(remote, true)(other), false);
+  assert.equal(endpointPermission(remote, false)(remote), false);
+  for (const startup of [undefined, "https://remote.test/v1", "http://localhost/v1"]) {
+    const permits = endpointPermission(startup, true);
+    assert.equal(permits(remote), false);
+    assert.equal(permits("https://remote.test/v1"), true);
+    assert.equal(permits("http://localhost/v1"), true);
+  }
+});
 
 interface Capture {
   count: number;

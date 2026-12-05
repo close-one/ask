@@ -150,6 +150,24 @@ test("a stale saved selection cannot send requests or history to the legacy endp
   assert.equal(legacy.requests.length, 0);
 });
 
+test("--base-url does not forward the key of a saved provider selection", async (t) => {
+  const original = await endpoint(t);
+  const replacement = await endpoint(t);
+  const { cwd, env } = await workspace(t, "");
+  await userConfig(t, env, { providers: { local: { settings: { baseURL: original.url, apiKey: "provider-key" } } } });
+  assert.equal((await runCli(["/model", "local/qwen"], cwd, env)).code, 0);
+  const args = ["--no-session", "hello", "--base-url"];
+  const same = await runCli([...args, original.url], cwd, env);
+  assert.equal(same.code, 0, same.stderr);
+  assert.equal(original.requests[0]?.authorization, "Bearer provider-key");
+  const moved = await runCli([...args, replacement.url], cwd, env);
+  assert.equal(moved.code, 0, moved.stderr);
+  assert.equal(replacement.requests[0]?.authorization, "Bearer local");
+  const keyed = await runCli([...args, replacement.url, "--api-key", "replacement-key"], cwd, env);
+  assert.equal(keyed.code, 0, keyed.stderr);
+  assert.equal(replacement.requests[1]?.authorization, "Bearer replacement-key");
+});
+
 for (const mode of MODES) {
   test(`${mode.name}: a named provider sends its own key and the wire model ID`, async (t) => {
     const legacy = await endpoint(t);
@@ -196,13 +214,15 @@ for (const mode of MODES) {
 
     // The user's own choices are used; the file's key and endpoint never are.
     for (const source of ["flag", "shell"]) {
+      // Give each source a fresh thread: a successful /compact consumes the old one.
+      const { cwd, env } = await workspace(t, `OPENAI_BASE_URL=${project.url}\nOPENAI_API_KEY=private-file-key\n`);
       const args = [...mode.args];
       const runEnv: NodeJS.ProcessEnv = { ...env, OPENAI_API_KEY: "private-shell-key" };
       if (source === "shell") runEnv["OPENAI_BASE_URL"] = chosen.url;
       else args.push("--base-url", chosen.url);
       const result = await runCli(args, cwd, runEnv);
       assert.equal(result.code, 0, result.stderr);
-      assert.equal(chosen.requests.at(-1)?.authorization, "Bearer private-shell-key");
+      assert.equal(chosen.requests.at(-1)?.authorization, source === "shell" ? "Bearer private-shell-key" : "Bearer local");
       assert.ok(chosen.requests.at(-1)?.body.includes(mode.name === "normal" ? "private-context-marker" : "private-history-marker"));
     }
     assert.equal(project.requests.length, 0);
@@ -259,6 +279,21 @@ for (const mode of MODES) {
     }
   });
 
+  test(`${mode.name}: dry-run shows the redacted destination separately from the request`, async (t) => {
+    const { cwd, env } = await workspace(t, "");
+    await userConfig(t, env, { model: "p/alias", providers: { p: {
+      settings: { baseURL: "https://secret-user:secret-password@example.test:8443/v1?secret-query=1#secret-fragment", apiKey: "secret-key" },
+      models: { alias: { modelID: "wire-model" } },
+    } } });
+    const preview = await runCli([...mode.args, "--quiet", "--dry-run"], cwd, env);
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.equal(preview.stderr, "-- destination: https://example.test:8443/v1 (provider: p)\n");
+    const request = JSON.parse(preview.stdout);
+    assert.equal(request.model, "wire-model");
+    assert.equal(request.endpoint, undefined);
+    assert.doesNotMatch(preview.stdout, /secret-|example\.test/);
+  });
+
   test(`${mode.name}: non-loopback HTTP needs an explicit flag before any request`, async (t) => {
     const chosen = await endpoint(t);
     // 0.0.0.0 is not a loopback hostname under the policy, but connects to our
@@ -298,7 +333,13 @@ for (const mode of MODES) {
         assert.equal(chosen.requests.length, beforeRequests);
       }
 
-      const allowed = await runCli([...args, "--allow-insecure-http"], cwd, env);
+      if (source === "flag") {
+        const noKey = await runCli([...args, "--allow-insecure-http"], cwd, env);
+        assert.equal(noKey.code, 2, noKey.stderr);
+        assert.match(noKey.stderr, /--base-url changes the destination; pass --api-key/);
+        assert.equal(chosen.requests.length, beforeRequests);
+      }
+      const allowed = await runCli([...args, "--allow-insecure-http", ...(source === "flag" ? ["--api-key", "private-http-key"] : [])], cwd, env);
       assert.equal(allowed.code, 0, allowed.stderr);
       assert.equal(chosen.requests.length, beforeRequests + 1);
       const received = chosen.requests.at(-1);

@@ -38,7 +38,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
   let generation = 0;
   const layout = createChatLayout(renderer, model, chat.sessionStats.cwd, {
     // Only a picker confirmation may submit a reset filter, including on alternate submit keys.
-    onSubmit: () => { if (!completion?.pickingResetThread) void submit(); },
+    onSubmit: () => { if (!completion?.pickingResetThread && !completion?.pickingModel) void submit(); },
     onContentChange: () => { if (!recalling) completion?.contentChanged(); },
     onCursorChange: () => { if (!recalling) completion?.refresh(); },
   });
@@ -144,6 +144,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
         compacted: addCompaction,
         applied: (paths) => { if (state.alive) view.applied(paths); }, copy: clipboard.copyText,
         addText, openManager: (mode, query) => completion!.openManager(mode, query),
+        modelChanged: (label) => { if (state.alive) { model = label; layout.setModel(label); } },
       }, resetRevision);
       if (command === "return" || !state.alive) return;
       if (command === "prompt") {

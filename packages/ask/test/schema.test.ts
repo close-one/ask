@@ -7,10 +7,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CONFIG_SHAPES, loadSettings, parseJsonc, type Kind, type Shape } from "../src/config.ts";
+import { CONFIG_SHAPES, isMapShape, loadSettings, parseJsonc, type Kind, type MapShape, type Shape } from "../src/config.ts";
 
 const PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", import.meta.url.endsWith(".ts") ? "" : "..");
-type Schema = Record<string, unknown> & { properties?: Record<string, Schema> };
+type Schema = Record<string, unknown> & { properties?: Record<string, Schema>; patternProperties?: Record<string, Schema> };
 
 const EXPECTED: Record<Kind, Record<string, unknown>> = {
   string: { type: ["string", "null"] },
@@ -25,8 +25,15 @@ const EXPECTED: Record<Kind, Record<string, unknown>> = {
 };
 
 /** Compare a schema object against a loader shape, ignoring descriptions. */
-function assertDescribes(schema: Schema, shape: Shape, where: string) {
+function assertDescribes(schema: Schema, shape: Shape | MapShape, where: string) {
   assert.equal(schema["additionalProperties"], false, `${where}: unknown keys must be flagged`);
+  if (isMapShape(shape)) {
+    assert.deepEqual(Object.keys(schema.patternProperties ?? {}), [shape.keyPattern], `${where}: map keys`);
+    const entry = schema.patternProperties![shape.keyPattern]!;
+    assert.deepEqual(entry["type"], ["object", "null"], `${where}: map entry`);
+    assertDescribes(entry, shape.entry, `${where}.*`);
+    return;
+  }
   const properties = { ...schema.properties };
   delete properties["$schema"];
   assert.deepEqual(Object.keys(properties).sort(), Object.keys(shape).sort(), `${where}: keys`);

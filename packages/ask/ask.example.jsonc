@@ -20,6 +20,25 @@
   //   "endpoint": { "url": "http://localhost:11434/v1" }, "model": "qwen2.5-coder:7b",
 
   "model": "gpt-4o-mini",
+  // To use a named provider, set model to "acme/muse-glimmer-30b" above.
+  // Named providers use their own settings, not endpoint or OPENAI_* defaults.
+  "providers": {
+    "acme": {
+      "name": "Acme",
+      "settings": {
+        "baseURL": "https://llm.acme.example/v1",
+        "apiKey": "{env:ACME_API_KEY}",
+      },
+      "models": {
+        "muse-glimmer-30b": {
+          "name": "Muse Glimmer 30B",
+          "modelID": "muse/glimmer-30b-v2", // optional; defaults to the map key
+          "limit": { "context": 32768 }, // optional TUI context window in tokens
+        },
+        "muse-glimmer-7b": { "disabled": true },
+      },
+    },
+  },
   // "system": "Answer briefly.",
   // "temperature": 0.2,
   // "maxTokens": 2000,

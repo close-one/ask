@@ -21,6 +21,31 @@ function popupRows(picker: BoxRenderable): TextRenderable {
   return rows;
 }
 
+test("/model opens a selector and switches using the highlighted model", async t => {
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("unexpected completion"); } } } };
+  const chat = new TuiChat(client, {
+    cwd: process.cwd(), model: "first", modelSelection: {
+      initial: "first", choices: () => [{ id: "first", label: "First" }, { id: "other/fast", label: "Fast" }],
+      async connect(id) {
+        assert.equal(id, "other/fast");
+        return { client, route: { model: "actual-fast", label: "Fast", contextWindow: 8192, endpoint: {}, apiKeySetting: "example" } };
+      },
+    },
+  });
+  const setup = await createTestRenderer({ width: 110, height: 45 });
+  t.after(() => setup.dispose());
+  const ui = mountChatUI(setup.renderer, chat, "First");
+  ui.input.setText("/model"); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+  await waitUntilIdle(ui); await setup.flush();
+  assert.equal(ui.picker.title, "Select model");
+  assert.match(setup.captureCharFrame(), /other\/fast/);
+  setup.mockInput.pressArrow("down"); setup.mockInput.pressEnter();
+  await waitUntilIdle(ui); await setup.flush();
+  assert.equal(ui.picker.visible, false);
+  assert.equal(chat.currentModel, "other/fast");
+  assert.match(setup.captureCharFrame(), /ask  \/  Fast/);
+});
+
 test("resuming a thread restores every History compacted divider in order", async t => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-resume-compacted-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

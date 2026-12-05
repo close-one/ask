@@ -37,6 +37,39 @@ function clientWith(answers: { text: string; reason?: string; usage?: { prompt_t
   return { client, requests };
 }
 
+test("/model opens the manager or switches transport and context without clearing history", async () => {
+  const first = clientWith([{ text: "first response" }]);
+  const second = clientWith([{ text: "second response" }]);
+  const chat = new TuiChat(first.client, {
+    cwd: process.cwd(), model: "first", modelSelection: {
+      initial: "first", choices: () => [{ id: "second/alias", label: "Second" }],
+      async connect(id) {
+        if (id !== "second/alias") throw new Error("Unavailable model");
+        return { client: second.client, route: {
+          model: "wire-id", label: "Second", contextWindow: 8192, endpoint: { url: "http://localhost/v1" }, apiKeySetting: "example",
+        } };
+      },
+    },
+  });
+  await chat.submit("first question");
+  let mode = "", label = "";
+  const actions = {
+    openManager(value: string) { mode = value; }, modelChanged(value: string) { label = value; },
+    quit() {}, clear() { assert.fail("history should not clear"); }, review() {}, copy() {}, addText() {}, rejected() {}, applied() {}, compacted() {},
+  };
+  await dispatchCommand("/model", chat, actions);
+  assert.equal(mode, "model");
+  await dispatchCommand("/model second/alias", chat, actions);
+  assert.equal(label, "Second");
+  assert.equal(chat.currentModel, "second/alias");
+  assert.equal(chat.sessionStats.contextWindow, 8192);
+  assert.equal(second.requests.length, 0);
+  await assert.rejects(dispatchCommand("/model unavailable", chat, actions), /Unavailable model/);
+  await chat.submit("second question");
+  assert.equal(second.requests[0]?.model, "wire-id");
+  assert.ok(second.requests[0]?.messages.some(message => message.content === "first response"));
+});
+
 for (const disable of ["--no-session", "ASK_SESSION=0"]) {
   test(`/reset keeps a chat started with ${disable} temporary`, async t => {
     const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-reset-temporary-"));

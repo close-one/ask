@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { askOnce, buildRequest, DEFAULT_MODEL, type ChatClient, type HistoryMessage, type TokenField } from "@codehaus-au/ask/internal/chat";
+import type { ModelChoice, ModelRoute } from "@codehaus-au/ask/internal/config";
 import { collectContext, type ContextResult, type LimitOverrides } from "@codehaus-au/ask/internal/context";
 import { applyUpdates, captureEditableFiles, parseUpdates, prepareUpdates, sensitivePathReason, UPDATE_SYSTEM, updateDiff, updateSummary, type ProposedUpdate, type UpdateSummary } from "./updates.ts";
 import { discoverSkills, filterSkills, loadSkill, renderSkills, resolveSkill, skillSearchPaths, type LoadedSkill, type SkillSummary } from "@codehaus-au/ask/internal/skills";
@@ -42,6 +43,11 @@ export interface TuiChatOptions {
   /** Explicit model capacity; never inferred from a model name or endpoint.
    * When set, resent history is trimmed so the estimated request fits it. */
   readonly contextWindow?: number | undefined;
+  readonly modelSelection?: {
+    readonly initial: string;
+    readonly choices: (current: string) => readonly ModelChoice[];
+    readonly connect: (id: string) => Promise<{ client: ChatClient; route: ModelRoute }>;
+  };
 }
 
 /** Share of the context window left unused: token counts here are only estimates. */
@@ -86,8 +92,9 @@ export interface TuiSessionStats {
 }
 
 export class TuiChat {
-  private readonly client: ChatClient;
-  private readonly options: TuiChatOptions;
+  private client: ChatClient;
+  private options: TuiChatOptions;
+  private modelId: string;
   private record: Session;
   private named = false;
   private resumedAtLaunch: string | null = null;
@@ -111,10 +118,30 @@ export class TuiChat {
   constructor(client: ChatClient, options: TuiChatOptions) {
     this.client = client;
     this.options = options;
+    this.modelId = options.modelSelection?.initial ?? options.model ?? DEFAULT_MODEL;
     this.record = emptySession(options.scope ?? options.cwd, "temporary");
     if (options.contextWindow !== undefined && (!Number.isSafeInteger(options.contextWindow) || options.contextWindow <= 0)) {
       throw new Error("Context window must be a positive safe integer.");
     }
+  }
+
+  get currentModel(): string { return this.modelId; }
+  availableModels(): readonly ModelChoice[] {
+    return this.options.modelSelection?.choices(this.modelId) ?? [{ id: this.modelId, label: this.modelId }];
+  }
+
+  async switchModel(id: string): Promise<string> {
+    if (this.busy) throw new Error("Wait for the current request before switching models.");
+    const selection = this.options.modelSelection;
+    if (!selection) throw new Error("Model switching is unavailable in this chat.");
+    this.busy = true;
+    try {
+      const { client, route } = await selection.connect(id);
+      this.client = client;
+      this.options = { ...this.options, model: route.model, baseURL: route.endpoint.url, contextWindow: route.contextWindow };
+      this.modelId = id;
+      return route.label;
+    } finally { this.busy = false; }
   }
 
   static async launch(client: ChatClient, options: TuiChatOptions,

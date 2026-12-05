@@ -11,6 +11,7 @@ export const SLASH_COMMANDS = [
   { value: "/reject", description: "Discard pending edits (all, or name files)" },
   { value: "/copy", description: "Copy the last answer to the clipboard as Markdown" },
   { value: "/theme", description: "Choose a color theme (saved as your default)" },
+  { value: "/model", description: "Choose a model for this run" },
   { value: "/clear", description: "Clear conversation and pending edits; keep attachments and skills" },
   { value: "/reset", description: "Permanently delete a saved thread and its history" },
   { value: "/new", description: "Create an empty saved thread (optional name)" },
@@ -27,7 +28,7 @@ export const SLASH_COMMANDS = [
 // Parentheses cannot occur in saved thread names.
 export const TEMPORARY_RESET_TARGET = "(temporary)";
 
-export type PopupKind = "mention" | "command" | "skill" | "attach" | "detach" | "unskill" | "restore" | "open-skills" | "open-files" | "theme" | "thread";
+export type PopupKind = "mention" | "command" | "skill" | "attach" | "detach" | "unskill" | "restore" | "open-skills" | "open-files" | "theme" | "model" | "thread";
 export interface PopupItem {
   readonly kind: PopupKind;
   readonly value: string;

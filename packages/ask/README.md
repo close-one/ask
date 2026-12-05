@@ -90,7 +90,7 @@ chmod 600 ~/.config/ask/ask.jsonc
 
 | File | Holds |
 | --- | --- |
-| `ask.json` or `ask.jsonc` | common settings: `endpoint` (`url`, `apiKey`, `organization`, `project`), `model`, `system`, `temperature`, `maxTokens`, `timeout` (seconds), `instructions` |
+| `ask.json` or `ask.jsonc` | common settings: `providers`, `model`, `endpoint` (`url`, `apiKey`, `organization`, `project`), `system`, `temperature`, `maxTokens`, `timeout` (seconds), `instructions` |
 | `cli.json` or `cli.jsonc` | CLI settings: `sessionMaxTokens`, `sessionTtlMinutes` (0 never expires), `next`, `spinner` (`"auto"`, `"off"` or `"ascii"`) |
 | `tui.json` or `tui.jsonc` | TUI settings: `theme`, `contextWindow`, `mouse` |
 | `AGENTS.md` | personal instructions by default; project instructions require `--project-instructions` in the CLI |
@@ -109,8 +109,62 @@ chmod 600 ~/.config/ask/ask.jsonc
 
 Objects merge key by key, other values are replaced, and `null` removes a lower
 layer's value (for example `"system": null`). An empty string means "not set".
-`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are
-used only when no layer sets the endpoint: other tools use those names too.
+
+**Models and providers.** Use `provider/model` in `ask.json(c)` to select a
+named OpenAI-compatible provider. For example:
+
+```jsonc
+{
+  "model": "acme/muse-glimmer-30b",
+  "providers": {
+    "acme": {
+      "name": "Acme",
+      "settings": {
+        "baseURL": "https://llm.acme.example/v1",
+        "apiKey": "{env:ACME_API_KEY}",
+      },
+      "models": {
+        "muse-glimmer-30b": {
+          "name": "Muse Glimmer 30B",
+          "modelID": "muse/glimmer-30b-v2",
+          "limit": { "context": 32768 },
+        },
+        "muse-glimmer-7b": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
+- `--model` overrides `ASK_MODEL`, which overrides `model` in the config.
+  Both overrides accept `provider/model`. `ASK_MODELS` is a separate,
+  whitespace-separated list of extra choices for shell completion and `/model`;
+  it doesn't set the default or restrict which models you can use.
+- If the prefix before the first `/` matches a configured provider, Ask looks
+  up the rest in `models`. `modelID` sets the ID sent to the provider; if unset,
+  Ask sends the selection key unchanged. Unlisted model IDs still work. Provider
+  and model entries merge by key.
+- `limit.context` sets the selected model's default TUI context window in
+  tokens. `tui.contextWindow`, `ASK_CONTEXT_WINDOW`, and `--context-window`
+  override it. A model marked `disabled: true` cannot be the config default,
+  but `ASK_MODEL`, `--model`, and `/model <name>` can still select it. Set `disabled: false` to
+  re-enable it in a higher layer.
+- Otherwise Ask sends the whole model ID unchanged to the legacy `endpoint`, so
+  bare IDs and existing IDs like `org/model` still work. The default is
+  `gpt-4o-mini`. `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, and
+  `OPENAI_PROJECT_ID` remain low-priority defaults for that endpoint only.
+- Named providers do not inherit `endpoint` or `OPENAI_*`. Export the variable
+  referenced in `settings.apiKey` (e.g. `ACME_API_KEY`). If a config layer changes
+  a provider's `baseURL`, it must also supply the key there rather than inherit
+  the previous URL's key. `baseUrl` is accepted as an alias for `baseURL`.
+  `--base-url` and `--api-key` explicitly override the
+  selected connection, including for named providers.
+
+`ask /model` lists locally known models (no provider discovery). `ask /model
+<name>` saves a selection for this project without making a request. The saved
+selection overrides the config default, but `--model` and `ASK_MODEL` still win.
+In `ask-tui`, `/model` opens a searchable picker and `/model <name>` switches
+directly, keeping the conversation and changing the model for this run only.
 
 **Instructions.** The one-shot CLI loads user-selected global and `--config`
 instruction files by default. Repository-selected instructions—the project
@@ -171,7 +225,8 @@ explicitly and print their settings without making a request.
 `ask.json` could otherwise send your files and key to its own server, or use
 `{env:GITHUB_TOKEN}` to copy a secret into a request. Until you trust it, a
 project's config may set preferences (model, system prompt, timeouts, TUI
-settings) but its `endpoint` and any `{env:}` values are ignored, with a note
+settings) but cannot switch providers. Its `endpoint`, `providers`, and any
+`{env:}` values are ignored, with a note
 naming each. Review the files, then:
 
 ```bash

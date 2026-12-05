@@ -18,7 +18,53 @@
         "project": { "description": "OpenAI project ID. Defaults to OPENAI_PROJECT_ID.", "type": ["string", "null"] }
       }
     },
-    "model": { "description": "Model ID (also ASK_MODEL, --model). Default gpt-4o-mini.", "type": ["string", "null"] },
+    "providers": {
+      "description": "Named OpenAI-compatible providers, separate from the legacy endpoint. Requires trust in project config.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9_-]+$": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "description": "Provider display name.", "type": ["string", "null"] },
+            "settings": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "baseURL": { "description": "OpenAI-compatible base URL for this provider.", "type": ["string", "null"] },
+                "baseUrl": { "description": "Alias for baseURL. If both are present, baseURL wins.", "type": ["string", "null"] },
+                "apiKey": { "description": "Provider API key. Prefer {env:NAME}; OPENAI_API_KEY is not inherited.", "type": ["string", "null"] }
+              }
+            },
+            "models": {
+              "description": "Optional model definitions keyed by the model name used in provider/model selections.",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "patternProperties": {
+                "^(?!(?:__proto__|constructor|prototype)$)\\S+$": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "description": "Model display name.", "type": ["string", "null"] },
+                    "modelID": { "description": "Model ID sent to the provider. Defaults to the map key.", "type": ["string", "null"] },
+                    "limit": {
+                      "type": ["object", "null"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "context": { "description": "Default TUI context window, in tokens, for this model.", "type": ["integer", "null"], "minimum": 1 }
+                      }
+                    },
+                    "disabled": { "description": "Hide from the model list and disallow as a config default. Explicit model selections can still use it.", "type": ["boolean", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "model": { "description": "Model ID or configured provider/model (also ASK_MODEL, --model). Default gpt-4o-mini.", "type": ["string", "null"] },
     "system": { "description": "System prompt (also ASK_SYSTEM, --system).", "type": ["string", "null"] },
     "temperature": { "description": "Sampling temperature; omitted from requests unless set.", "type": ["number", "null"], "minimum": 0, "maximum": 2 },
     "maxTokens": { "description": "Cap on the answer length, in tokens.", "type": ["integer", "null"], "minimum": 1 },

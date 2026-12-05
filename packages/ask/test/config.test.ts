@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
-  ConfigFileError, describeSettings, flagLayer, loadSettings, parseJsonc, saveGlobalSetting, schemaUrl, setTopLevelKey,
+  ConfigFileError, describeSettings, flagLayer, loadSettings, parseJsonc, resolveModel, saveGlobalSetting, schemaUrl, setTopLevelKey,
   trustProject, untrustProject,
 } from "../src/config.ts";
 
@@ -175,6 +175,126 @@ test("OPENAI_* exports are only defaults: the user's config can replace them", a
   assert.equal(settings.endpoint.apiKey, "personal-key");
   assert.equal(settings.endpoint.organization, "exported-org");
   assert.equal(sources.get("endpoint.apiKey"), "global ask.json");
+});
+
+test("named provider settings merge by ID without inheriting the legacy endpoint", async (t) => {
+  const { global, custom, project, env, write } = await sandbox(t);
+  Object.assign(env, {
+    OPENAI_BASE_URL: "https://legacy.test/v1", OPENAI_API_KEY: "legacy-key", OPENAI_ORG_ID: "legacy-org",
+    ACME_API_KEY: "acme-key",
+  });
+  await write(path.join(global, "ask.json"), {
+    model: "acme/org/muse",
+    providers: { acme: {
+      name: "Acme", settings: { baseURL: "https://acme.test/v1", apiKey: "{env:ACME_API_KEY}" },
+      models: { "org/muse": { name: "Old Name" }, obsolete: {} },
+    } },
+  });
+  await write(path.join(custom, "ask.json"), {
+    providers: { acme: { settings: { apiKey: "{env:UNSET_KEY}" }, models: { "org/muse": { name: "Muse" }, obsolete: null } } },
+  });
+  const options = { cwd: project, env, configDir: custom };
+  const loaded = await loadSettings(options);
+  assert.deepEqual(resolveModel(loaded), {
+    model: "org/muse", label: "Acme / Muse", contextWindow: undefined,
+    endpoint: { url: "https://acme.test/v1", apiKey: "acme-key" },
+    apiKeySetting: "providers.acme.settings.apiKey",
+  });
+  assert.equal(loaded.settings.providers["acme"]?.models?.["obsolete"], undefined);
+  assert.match(describeSettings(loaded), /providers\.acme\.settings\.apiKey = \(set\)  \(global ask\.json\)/);
+  assert.doesNotMatch(describeSettings(loaded), /acme-key|legacy-key/);
+
+  env["ASK_MODEL"] = "org/legacy";
+  const legacy = resolveModel(await loadSettings(options));
+  assert.equal(legacy.model, "org/legacy");
+  assert.deepEqual(legacy.endpoint, { url: "https://legacy.test/v1", apiKey: "legacy-key", organization: "legacy-org" });
+  const flags = flagLayer([
+    ["--model", "acme/org/muse", ["model"]], ["--base-url", "https://flag.test/v1", ["endpoint", "url"]],
+    ["--api-key", "flag-key", ["endpoint", "apiKey"]],
+  ]);
+  assert.deepEqual(resolveModel(await loadSettings({ ...options, flags })).endpoint, { url: "https://flag.test/v1", apiKey: "flag-key" });
+
+  delete env["ASK_MODEL"];
+  await write(path.join(custom, "ask.json"), { providers: { acme: { settings: { baseUrl: "https://moved.test/v1" } } } });
+  const moved = await loadSettings(options);
+  assert.deepEqual(resolveModel(moved).endpoint, { url: "https://moved.test/v1" });
+  assert.match(moved.notes.join("\n"), /changes providers\.acme\.settings\.baseURL, so providers\.acme\.settings\.apiKey .* is not used/);
+
+  await write(path.join(custom, "ask.json"), { providers: { acme: { settings: { baseURL: null } } } });
+  const noUrl = await loadSettings(options);
+  assert.throws(() => resolveModel(noUrl), /set providers\.acme\.settings\.baseURL/);
+});
+
+test("project trust gates provider configuration and route changes", async (t) => {
+  const { global, project, env, write } = await sandbox(t);
+  env["PROJECT_KEY"] = "project-key";
+  await write(path.join(global, "ask.json"), { model: "personal/model", providers: {
+    personal: { settings: { baseURL: "https://personal.test/v1" } },
+  } });
+  const file = path.join(project, "ask.json");
+  await write(file, { model: "work/model", providers: {
+    work: { settings: { baseURL: "https://work.test/v1", apiKey: "{env:PROJECT_KEY}" } },
+  } });
+  const options = { cwd: project, env };
+  let loaded = await loadSettings(options);
+  assert.equal(loaded.settings.model, "personal/model");
+  assert.equal(loaded.settings.providers["work"], undefined);
+  assert.match(loaded.notes.join("\n"), /ignored providers[\s\S]*ignored model/);
+  assert.ok((await trustProject(project, env)).unlocks.some((item) => item.includes("providers")));
+  assert.deepEqual(resolveModel(await loadSettings(options)).endpoint, { url: "https://work.test/v1", apiKey: "project-key" });
+
+  await write(file, { model: "bare-model" });
+  assert.equal((await loadSettings(options)).settings.model, "personal/model", "cannot switch back to the legacy endpoint either");
+  await write(file, { model: "personal/other-model" });
+  loaded = await loadSettings(options);
+  assert.equal(loaded.settings.model, "personal/other-model", "may change the model on the same route");
+});
+
+test("provider and model entries are validated as keyed objects", async (t) => {
+  const { project, env } = await sandbox(t);
+  for (const [config, expected] of [
+    ['{"providers":{"__proto__":{}}}', /invalid ID in providers\.__proto__/],
+    ['{"providers":{"acme":{"models":{"m":true}}}}', /providers\.acme\.models\.m must be a JSON object/],
+    ['{"providers":{"acme":{"settings":{"apiKey":1}}}}', /providers\.acme\.settings\.apiKey must be a string/],
+    ['{"providers":{"acme":{"models":{"m":{"modelID":1}}}}}', /models\.m\.modelID must be a string/],
+    ['{"providers":{"acme":{"models":{"m":{"limit":{"context":0}}}}}}', /models\.m\.limit\.context must be a positive integer/],
+    ['{"providers":{"acme":{"models":{"m":{"disabled":"true"}}}}}', /models\.m\.disabled must be true or false/],
+  ] as const) {
+    await assert.rejects(loadSettings({ cwd: project, env: { ...env, ASK_CONFIG_CONTENT: config } }), expected);
+  }
+});
+
+test("model settings supply a wire ID and default context window, and can disable selection", async (t) => {
+  const { global, custom, project, env, write } = await sandbox(t);
+  await write(path.join(global, "ask.json"), {
+    model: "acme/fast",
+    providers: { acme: {
+      settings: { baseURL: "https://acme.test/v1" },
+      models: { fast: { modelID: "vendor/fast-v2", limit: { context: 32768 }, disabled: true } },
+    } },
+  });
+  const options = { interface: "tui" as const, cwd: project, env, configDir: custom };
+  const disabled = await loadSettings(options);
+  assert.throws(() => resolveModel(disabled), /model acme\/fast is disabled/);
+  const explicit = await loadSettings({ ...options, flags: flagLayer([["--model", "acme/fast", ["model"]]]) });
+  assert.equal(resolveModel(explicit).model, "vendor/fast-v2");
+  const fromEnv = await loadSettings({ ...options, env: { ...env, ASK_MODEL: "acme/fast" } });
+  assert.equal(resolveModel(fromEnv).model, "vendor/fast-v2");
+  await write(path.join(custom, "ask.json"), { providers: { acme: { models: { fast: { disabled: false } } } } });
+  const route = resolveModel(await loadSettings(options));
+  assert.equal(route.model, "vendor/fast-v2");
+  assert.equal(route.label, "acme / fast");
+  assert.equal(route.contextWindow, 32768);
+
+  await write(path.join(global, "tui.json"), { contextWindow: 16384 });
+  assert.equal(resolveModel(await loadSettings(options)).contextWindow, 16384);
+  env["ASK_CONTEXT_WINDOW"] = "8192";
+  assert.equal(resolveModel(await loadSettings(options)).contextWindow, 8192);
+  const flags = flagLayer([["--context-window", "4096", ["tui", "contextWindow"]]]);
+  assert.equal(resolveModel(await loadSettings({ ...options, flags })).contextWindow, 4096);
+
+  await write(path.join(custom, "ask.json"), { providers: { acme: { models: { fast: { disabled: null, modelID: null } } } } });
+  assert.equal(resolveModel(await loadSettings(options)).model, "fast");
 });
 
 test("an untrusted project cannot set the endpoint or use {env:}; trust allows both until the files change", async (t) => {

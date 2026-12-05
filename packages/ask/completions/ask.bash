@@ -37,7 +37,7 @@ _ASK_FLAGS="--all-matches --allow-insecure-http --api-key --apply --base-url --c
 --temperature --timeout --token-field --trust --untrust --version -V -f -h -m -q -s"
 
 # Chat-style verbs, accepted as the first word after `ask`.
-_ASK_VERBS="/clear /compact /config /create /diff /new /reset /session /sessions /skills /switch /trust /untrust /write"
+_ASK_VERBS="/clear /compact /config /create /diff /model /new /reset /session /sessions /skills /switch /trust /untrust /write"
 
 # Most candidates offered for a recursive search, to keep TAB responsive.
 _ASK_SEARCH_LIMIT=${_ASK_SEARCH_LIMIT:-50}

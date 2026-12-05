@@ -68,6 +68,7 @@ export const VERBS: Readonly<Record<string, string>> = {
   "/sessions": "list-sessions",
   "/compact": "compact",
   "/switch": "switch",
+  "/model": "model", // Handles an optional value and persistent selection in the CLI.
   "/write": "write",
   "/diff": "diff",
   "/create": "create",

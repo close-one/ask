@@ -15,6 +15,7 @@ Transient failures may retry the same request up to twice, without model-driven 
 /unskill [name]  choose/remove an active skill (instructions only; no scripts)
 /copy  copy the last answer (Markdown) to your terminal clipboard
 /theme [name]  choose a theme; it is saved as your default in tui.json
+/model [name]  browse models or switch by ID for this run
 /switch  choose a saved thread    /switch <name>  save or resume by name    /sessions  list threads
 /session  show details for the current thread
 /compact  summarize model history and keep the full transcript visible
@@ -49,12 +50,20 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
   restored?(): void;
   compacting?(): void;
   compacted(summary: string): void;
+  modelChanged?(label: string): void;
 }, resetRevision?: string): Promise<"handled" | "return" | "prompt"> {
   if (text === "/quit" || text === "/exit") { actions.quit(); return "return"; }
   if (text === "/help") actions.addText(TUI_HELP);
   else if (text === "/session") actions.addText(chat.sessionReport());
   else if (text === "/compact") actions.compacted((await chat.compactThread(actions.compacting)).answer);
   else if (text === "/sessions") actions.addText(await chat.threads());
+  else if (text === "/model") actions.openManager("model");
+  else if (/^\/model\s/.test(text)) {
+    const id = text.slice(6).trim();
+    const label = await chat.switchModel(id);
+    actions.modelChanged?.(label);
+    actions.addText(`Model: ${terminalField(id)} (this run).`);
+  }
   else if (text === "/switch") actions.openManager("switch");
   else if (/^\/switch(?:\s|$)/.test(text)) {
     await chat.switchThread(text.slice(7).trim());

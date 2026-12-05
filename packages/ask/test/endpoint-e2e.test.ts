@@ -95,7 +95,61 @@ async function userConfig(t: TestContext, env: NodeJS.ProcessEnv, config: unknow
   env["XDG_CONFIG_HOME"] = xdg;
 }
 
+test("/model lists local choices and saves an offline selection for later requests", async (t) => {
+  const chosen = await endpoint(t);
+  const { cwd, env } = await workspace(t, "");
+  env["ASK_MODELS"] = "legacy-extra acme/retired";
+  await userConfig(t, env, { model: "legacy-default", providers: { acme: {
+    settings: { baseURL: chosen.url }, models: { fast: { modelID: "provider-fast" }, retired: { disabled: true } },
+  } } });
+  const list = await runCli(["/model"], cwd, env);
+  assert.equal(list.code, 0, list.stderr);
+  assert.match(list.stdout, /\* legacy-default/);
+  assert.match(list.stdout, /acme\/fast/);
+  assert.match(list.stdout, /legacy-extra/);
+  assert.doesNotMatch(list.stdout, /retired/);
+  const switched = await runCli(["/model", "acme/fast"], cwd, env);
+  assert.equal(switched.code, 0, switched.stderr);
+  assert.equal(chosen.requests.length, 0);
+  const after = await runCli(["/model"], cwd, env);
+  assert.match(after.stdout, /\* acme\/fast/);
+
+  const reply = await runCli(["--no-session", "hello"], cwd, env);
+  assert.equal(reply.code, 0, reply.stderr);
+  assert.equal(JSON.parse(chosen.requests[0]!.body).model, "provider-fast");
+  const overridden = await runCli(["--dry-run", "hello"], cwd, { ...env, ASK_MODEL: "env-choice" });
+  assert.equal(JSON.parse(overridden.stdout).model, "env-choice");
+});
+
 for (const mode of MODES) {
+  test(`${mode.name}: a named provider sends its own key and the wire model ID`, async (t) => {
+    const legacy = await endpoint(t);
+    const chosen = await endpoint(t);
+    const { cwd, env } = await workspace(t, "");
+    Object.assign(env, { OPENAI_BASE_URL: legacy.url, OPENAI_API_KEY: "legacy-key", ACME_API_KEY: "provider-key" });
+    await userConfig(t, env, {
+      model: "acme/retired",
+      providers: { acme: {
+        settings: { baseURL: chosen.url, apiKey: "{env:ACME_API_KEY}" },
+        models: { retired: { modelID: "vendor/model", disabled: true } },
+      } },
+    });
+    const refused = await runCli(mode.args, cwd, env);
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.match(refused.stderr, /model acme\/retired is disabled/);
+    assert.equal(chosen.requests.length, 0);
+    assert.equal(legacy.requests.length, 0);
+
+    const result = mode.name === "normal"
+      ? await runCli([...mode.args, "--model", "acme/retired"], cwd, env)
+      : await runCli(mode.args, cwd, { ...env, ASK_MODEL: "acme/retired" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(chosen.requests.length, 1);
+    assert.equal(chosen.requests[0]?.authorization, "Bearer provider-key");
+    assert.equal(JSON.parse(chosen.requests[0]!.body).model, "vendor/model");
+    assert.equal(legacy.requests.length, 0);
+  });
+
   test(`${mode.name}: a repository .env can choose neither the endpoint nor the key`, async (t) => {
     const project = await endpoint(t);
     const chosen = await endpoint(t);

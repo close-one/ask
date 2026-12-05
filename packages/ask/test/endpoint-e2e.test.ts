@@ -121,6 +121,35 @@ test("/model lists local choices and saves an offline selection for later reques
   assert.equal(JSON.parse(overridden.stdout).model, "env-choice");
 });
 
+test("a stale saved selection cannot send requests or history to the legacy endpoint", async (t) => {
+  const legacy = await endpoint(t);
+  const local = await endpoint(t);
+  const { cwd, env } = await workspace(t, "");
+  Object.assign(env, { OPENAI_BASE_URL: legacy.url, OPENAI_API_KEY: "legacy-key" });
+  await userConfig(t, env, { providers: { local: { settings: { baseURL: local.url } } } });
+  assert.equal((await runCli(["/model", "local/qwen"], cwd, env)).code, 0);
+  await userConfig(t, env, { providers: { renamed: { settings: { baseURL: local.url } } } });
+  for (const { args } of MODES) {
+    const refused = await runCli(["--quiet", ...args], cwd, env);
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.match(refused.stderr, /saved model selection.*local\/qwen.*no longer configured.*Refusing to fall back/);
+  }
+  assert.equal(legacy.requests.length, 0);
+  assert.equal(local.requests.length, 0);
+
+  const flag = await runCli(["--model", "renamed/qwen", "--dry-run", "preview"], cwd, env);
+  const exported = await runCli(["--dry-run", "preview"], cwd, { ...env, ASK_MODEL: "renamed/qwen" });
+  for (const result of [flag, exported]) {
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).model, "qwen");
+  }
+  assert.equal((await runCli(["/model", "renamed/qwen"], cwd, env)).code, 0);
+  const repaired = await runCli(["--no-session", "hello"], cwd, env);
+  assert.equal(repaired.code, 0, repaired.stderr);
+  assert.equal(local.requests.length, 1);
+  assert.equal(legacy.requests.length, 0);
+});
+
 for (const mode of MODES) {
   test(`${mode.name}: a named provider sends its own key and the wire model ID`, async (t) => {
     const legacy = await endpoint(t);

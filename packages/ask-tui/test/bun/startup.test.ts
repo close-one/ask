@@ -11,6 +11,29 @@ import { promisify } from "node:util";
 const configFlags = [`--config=${fileURLToPath(new URL("../../src/bunfig.toml", import.meta.url))}`];
 const run = promisify(execFile);
 
+test("TUI startup honors the saved CLI model and rejects a provider rename", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-saved-model-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^(ASK_|OPENAI_|BUN_)/.test(key)) delete env[key];
+  Object.assign(env, { XDG_CONFIG_HOME: path.join(cwd, "xdg"), ASK_STATE_DIR: path.join(cwd, "state") });
+  const askDir = path.join(cwd, "xdg", "ask");
+  await mkdir(askDir, { recursive: true });
+  const config = path.join(askDir, "ask.json");
+  const writeConfig = (provider: string) => writeFile(config, JSON.stringify({
+    model: "default-model", providers: { [provider]: { settings: { baseURL: "http://localhost:1234/v1" } } },
+  }), { mode: 0o600 });
+  await writeConfig("local");
+  const cli = fileURLToPath(new URL("../../../ask/dist/src/cli.js", import.meta.url));
+  await run("node", [cli, "/model", "local/qwen"], { cwd, env, timeout: 10_000 });
+  const entry = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
+  const tui = (...args: string[]) => run(process.execPath, ["--no-env-file", ...configFlags, entry, ...args], { cwd, env, timeout: 10_000 });
+  assert.match((await tui("--show-config")).stdout, /model = "local\/qwen"\s+\(\/model selection\)/);
+  await writeConfig("renamed");
+  await assert.rejects(tui(), { stderr: /local\/qwen.*no longer configured.*Refusing to fall back/ });
+  assert.match((await tui("--show-config", "--model", "renamed/qwen")).stdout, /model = "renamed\/qwen"\s+\(flag\)/);
+});
+
 test("Node launcher ignores repository and global Bun preload hooks, even for help", async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-preload-"));
   try {

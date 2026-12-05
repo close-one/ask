@@ -844,24 +844,44 @@ function modelSelectionFile(loaded: LoadedSettings, env: NodeJS.ProcessEnv): str
   // from a state path resolved relative to whichever repository is open.
   const variable = env["ASK_STATE_DIR"] ? "ASK_STATE_DIR" : "XDG_STATE_HOME";
   const root = env[variable];
-  if (root && !path.isAbsolute(root)) throw new ConfigFileError(`${variable} must be absolute to save a model selection`);
+  if (root && !path.isAbsolute(root)) throw new ConfigFileError(`${variable} must be absolute to use a saved model selection`);
   const scope = createHash("sha256").update(loaded.projectRoot).digest("hex");
   return path.join(stateDir(env), "model-selections", `${scope}.json`);
 }
 
-/** A saved CLI selection sits below explicit launch overrides and above config. */
+/** A saved project selection sits below explicit launch overrides and above config. */
 export async function loadModelSelection(loaded: LoadedSettings, env = process.env): Promise<LoadedSettings> {
   const source = loaded.sources.get("model");
   if (source === "flag" || source === "env ASK_MODEL") return loaded;
+  const filename = modelSelectionFile(loaded, env);
+  const invalid = (reason: string) => new ConfigFileError(
+    `saved model selection in ${terminalField(filename)}: ${reason}. Refusing to fall back to another model. ` +
+    "Use --model or ASK_MODEL for this run, or run ask /model <name> to replace the saved selection.",
+  );
+  let file: Awaited<ReturnType<typeof readConfigFile>>;
   try {
-    const file = await readConfigFile(modelSelectionFile(loaded, env), true);
-    if (!file || !("text" in file)) return loaded;
-    const value: unknown = JSON.parse(file.text);
-    if (!isPlain(value) || !isModelSelection(value["model"])) return loaded;
-    // Don't silently reroute a saved ID if a provider is added or removed.
-    if (value["provider"] !== (configuredProvider(loaded, value["model"]) ?? null)) return loaded;
-    return selectModel(loaded, value["model"]);
-  } catch { return loaded; }
+    file = await readConfigFile(filename, true);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return loaded;
+    throw invalid(code === "ELOOP" ? "symbolic links are not allowed" : `cannot read the saved file${code ? ` (${code})` : ""}`);
+  }
+  if ("refused" in file) throw invalid(file.refused);
+  let value: unknown;
+  try { value = JSON.parse(file.text); } catch { throw invalid("invalid JSON"); }
+  if (!isPlain(value) || !isModelSelection(value["model"]) ||
+      (value["provider"] !== null && (typeof value["provider"] !== "string" || value["provider"] !== providerPrefix(value["model"])))) {
+    throw invalid("invalid model or provider record");
+  }
+  const current = configuredProvider(loaded, value["model"]) ?? null;
+  // Don't reroute a saved ID if a provider is added or removed.
+  if (value["provider"] !== current) {
+    const model = terminalField(value["model"]);
+    throw invalid(value["provider"] === null
+      ? `${model} was saved for the legacy endpoint but now selects provider ${terminalField(current!)}`
+      : `${model} refers to provider ${terminalField(value["provider"])}, which is no longer configured`);
+  }
+  return selectModel(loaded, value["model"]);
 }
 
 export async function saveModelSelection(loaded: LoadedSettings, env = process.env): Promise<void> {

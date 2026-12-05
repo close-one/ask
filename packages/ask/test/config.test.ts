@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
-  ConfigFileError, describeSettings, flagLayer, loadSettings, modelChoices, parseJsonc, resolveModel, saveGlobalSetting, schemaUrl, setTopLevelKey,
-  trustProject, untrustProject,
+  ConfigFileError, describeSettings, flagLayer, loadModelSelection, loadSettings, modelChoices, parseJsonc, resolveModel,
+  saveGlobalSetting, saveModelSelection, schemaUrl, selectModel, setTopLevelKey, trustProject, untrustProject,
 } from "../src/config.ts";
 
 /** A sandbox with separate global, custom and project directories (not a Git repo). */
@@ -25,6 +25,32 @@ async function sandbox(t: TestContext) {
   };
   return { base, global, custom, project, env, write };
 }
+
+test("saved selections distinguish missing state from invalid or unsafe state", async (t) => {
+  const { project, env, write } = await sandbox(t);
+  const options = { cwd: project, env };
+  const loaded = await loadSettings(options);
+  assert.equal(await loadModelSelection(loaded, env), loaded);
+  await saveModelSelection(selectModel(loaded, "local/qwen"), env);
+  assert.equal((await loadModelSelection(loaded, env)).settings.model, "local/qwen");
+
+  const named = await loadSettings({ ...options, env: { ...env, ASK_CONFIG_CONTENT: '{"providers":{"local":{}}}' } });
+  await assert.rejects(loadModelSelection(named, env), /was saved for the legacy endpoint but now selects provider local/);
+  const dir = path.join(env["ASK_STATE_DIR"]!, "model-selections");
+  const file = path.join(dir, (await readdir(dir))[0]!);
+  await write(file, 'invalid private-content-marker');
+  await assert.rejects(loadModelSelection(loaded, env), (error: unknown) =>
+    error instanceof ConfigFileError && /invalid JSON.*Refusing to fall back/.test(error.message) && !error.message.includes("private-content-marker"));
+  await write(file, { model: "local/qwen" });
+  await assert.rejects(loadModelSelection(loaded, env), /invalid model or provider record/);
+  if (process.platform !== "win32") {
+    await chmod(file, 0o666);
+    await assert.rejects(loadModelSelection(loaded, env), /writable by every user/);
+    await rm(file);
+    await symlink(path.join(dir, "missing.json"), file);
+    await assert.rejects(loadModelSelection(loaded, env), /symbolic links are not allowed/);
+  }
+});
 
 test("JSONC accepts comments and trailing commas, leaving strings untouched", () => {
   assert.deepEqual(parseJsonc(`{

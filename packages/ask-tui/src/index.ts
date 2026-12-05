@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createClient, isInsecureHttpEndpoint, isLoopbackEndpoint } from "@codehaus-au/ask/internal/chat";
-import { describeSettings, flagLayer, globalConfigDir, loadSettings, modelChoices, resolveModel, saveGlobalSetting, selectedModel, selectModel, type ModelRoute } from "@codehaus-au/ask/internal/config";
+import { describeSettings, flagLayer, globalConfigDir, loadModelSelection, loadSettings, modelChoices, resolveModel, saveGlobalSetting, selectedModel, selectModel, type ModelRoute } from "@codehaus-au/ask/internal/config";
 import { legacyEnvNotice } from "@codehaus-au/ask/internal/env";
 import { loadInstructions, renderInstructions } from "@codehaus-au/ask/internal/instructions";
 import { mentionCandidates } from "@codehaus-au/ask/internal/refs";
@@ -85,7 +85,7 @@ async function main() {
     ].join("\n"));
     return;
   }
-  const loaded = await loadSettings({
+  const configured = await loadSettings({
     interface: values["check-config"] ? "all" : "tui",
     cwd, configDir: values.config,
     flags: flagLayer([
@@ -101,6 +101,7 @@ async function main() {
       ["--no-mouse", values["no-mouse"] ? "false" : undefined, ["tui", "mouse"]],
     ]),
   });
+  const loaded = values["check-config"] ? configured : await loadModelSelection(configured);
   if (values["show-config"] || values["check-config"]) {
     if (values["check-config"]) resolveModel(loaded);
     process.stdout.write(`${describeSettings(loaded)}\n`);
@@ -153,7 +154,7 @@ async function main() {
     maxTokens: settings.maxTokens, temperature: settings.temperature,
     contextWindow: route.contextWindow,
     modelSelection: {
-      initial: selectedModel(loaded), choices: (current) => modelChoices(loaded, current),
+      initial: selectedModel(loaded), choices: (current) => modelChoices(configured, current),
       async connect(id) {
         const next = resolveModel(selectModel(loaded, id));
         if (next.apiKeySetting !== route.apiKeySetting &&

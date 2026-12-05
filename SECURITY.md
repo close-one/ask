@@ -27,7 +27,8 @@ will *not* do.
 | The model cannot initiate reads | Inputs come from user/configuration-controlled attachments, instructions, skills and history, plus CLI stdin; no model-directed filesystem or network tools |
 | Nothing is written to your source tree unless you authorize it | CLI `/write` and `/create` explicitly name targets; TUI proposals require Review or `/review`, then Apply or `/apply` |
 | Credential-named attachments are filtered | `.env*`, `ask.json`, `ask.jsonc`, `*.pem`, `*.key`, `*.p12`, `id_rsa`, `credentials.json` and similar are skipped even when named explicitly; only the CLI offers `--include-secrets` |
-| An untrusted repository cannot choose your endpoint or key | Project configuration cannot set `endpoint` or use `{env:}` until `ask /trust` records its exact contents; `.env` files are not loaded as configuration |
+| An untrusted repository cannot choose your endpoint, provider or key | Project configuration cannot set `endpoint` or `providers`, change the selected provider, or use `{env:}` until `ask /trust` records its exact contents; `.env` files are not loaded as configuration |
+| An invalid project model selection does not silently reroute requests | Both interfaces honor the saved `/model` selection at launch unless `--model` or `ASK_MODEL` overrides it. An unreadable, invalid or rerouted selection stops startup instead of falling back |
 
 ### Differences between the interfaces
 
@@ -48,9 +49,10 @@ management commands do not call the model.
 
 ### What it does not protect against
 
-- **Data egress is the point.** Anything you attach reaches the configured
-  endpoint. Check your provider's retention and training terms, and prefer an
-  endpoint your organisation already approves via `OPENAI_BASE_URL`.
+- **Data egress is the point.** Anything you attach reaches the selected
+  endpoint. Switching providers does not clear a thread; later requests can send
+  its history and attachments to the new provider. Use only endpoints your
+  organisation approves and check their retention and training terms.
 - **Prompt injection in attached files.** Terminal control sequences are
   sanitised for display, but the model can still produce misleading advice or
   unsafe code. Treat a review of untrusted code as untrusted output, and never
@@ -277,8 +279,22 @@ input; it never changes provider settings. Without it, history has a default cap
 
 ### Other persistent state and saved preferences
 
-Sessions are not the only writes: explicit file edits, CLI project-trust records,
-CLI completion installation and TUI theme preferences also write local data.
+Sessions are not the only writes: explicit file edits, CLI project-trust and
+model-selection records, CLI completion installation and TUI theme preferences
+also write local data.
+
+`ask /model <name>` writes `model-selections/<project-hash>.json` under the
+state directory (`ASK_STATE_DIR`, otherwise `$XDG_STATE_HOME/ask` or
+`~/.local/state/ask`). It uses an atomic rename, creates files with mode `0600`
+and directories with mode `0700`, and saves only the selection ID and its
+provider ID (or `null` for the legacy endpoint), not the URL, credentials or
+thread data. State-directory environment overrides must be absolute; keep the
+directory under your control, outside untrusted repositories. A missing record
+is normal, but unreadable, invalid, or rerouted records stop startup in both
+interfaces unless `--model` or `ASK_MODEL` explicitly selects a model.
+The saved record pins a provider ID, not its URL: changes to trusted provider
+settings still take effect. `/model` listing and switching make no network
+requests. Switching inside `ask-tui` changes only that running chat.
 
 Confirming `/theme` is the only way `ask-tui` writes configuration (previews do
 not). It writes only the user's global `tui.json` or `tui.jsonc`, never a project
@@ -426,15 +442,17 @@ settings, not to import them.
 
 **Project layers are untrusted by default.** They are written by whoever wrote
 the repository, so until the user runs `ask /trust` they cannot set `endpoint`
-(URL, key, organisation, project): otherwise a cloned repository could send your
+(URL, key, organisation, project), define or change `providers`, or select a
+model that switches providers. Otherwise a cloned repository could send your
 attachments, history and key to its own server, or supply its own key so your
 requests go to an account it can read. Nor can they use `{env:NAME}`, which
 would copy any secret in your environment into a request. Ignored settings are
 named on stderr (in the TUI, in the transcript). Trust is stored in the state
 directory as a SHA-256 of the project's config file paths and contents, so a
 modified or added file needs trusting again. Project layers can still set the
-model, system prompt and similar preferences; like attached files, those are
-content the repository chose, and `--show-config` shows where each came from.
+model on the same route, system prompt and similar preferences. Like attached
+files, those are content the repository chose, and `--show-config` shows where
+each came from.
 
 **Instructions are announced and contained.** `AGENTS.md` files and
 `instructions` entries are added to the system prompt, so they change what the
@@ -447,13 +465,16 @@ like names and binary files are skipped, sizes are capped, and a missing file is
 reported rather than replaced by a ranked search match. `--no-instructions`
 skips them all.
 
-**Keys stay with their endpoint.** If a layer changes `endpoint.url` without
-setting `apiKey` (or organisation/project), the lower layer's values are dropped
-rather than sent to the new URL. A `--base-url` flag is explicit and keeps the
-effective key. `OPENAI_*` exports are only defaults, below every config file,
-because other tools use the same names.
-This pairing also applies when `endpoint.url: null` resets a foreign URL to the
-default endpoint: credentials for that foreign destination are dropped.
+**Keys stay with their configured endpoint.** Named providers use their own
+`settings.baseURL` and `settings.apiKey`; they don't inherit legacy `endpoint`
+settings or `OPENAI_*` defaults. In a config layer, changing a named provider's
+URL drops its inherited key unless that layer supplies one. Changing the legacy
+`endpoint.url` likewise drops inherited endpoint credentials not supplied by that
+layer, including when `endpoint.url: null` returns to the default OpenAI URL.
+`OPENAI_*` exports are low-priority defaults for the legacy endpoint only.
+Explicit `--base-url` and `--api-key` flags override the selected connection;
+`--base-url` keeps the effective key unless overridden. The TUI refuses to carry
+either launch override across providers during an in-app switch.
 
 **Files must be private to you.** Config files that every user can write, or
 that another user (other than root) owns, are not read, and the refusal is

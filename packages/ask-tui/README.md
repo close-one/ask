@@ -452,7 +452,10 @@ Use `ask-tui --new` to create a separate empty saved thread, just like `/new`.
 It leaves the previous thread intact and takes precedence over `ASK_SESSION`.
 Use `ask-tui --no-session` or `ASK_SESSION=0` to start temporary instead.
 `--new` and `--no-session` cannot be combined.
-`/model` opens a searchable selector for locally configured models and `ASK_MODELS`
+At launch, `ask-tui` uses the project's saved `ask /model <name>` selection unless
+`--model` or `ASK_MODEL` overrides it. An invalid saved selection stops startup
+instead of falling back to another provider. `/model` opens a searchable selector
+for locally configured models and `ASK_MODELS`
 entries. Use **↑/↓** and **Enter** to switch, or type `/model <name>` directly.
 Switching changes the provider and model for this run without clearing history;
 the next request sends that history to the selected provider. To switch providers

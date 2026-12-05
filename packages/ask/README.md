@@ -162,9 +162,12 @@ named OpenAI-compatible provider. For example:
 
 `ask /model` lists locally known models (no provider discovery). `ask /model
 <name>` saves a selection for this project without making a request. The saved
-selection overrides the config default, but `--model` and `ASK_MODEL` still win.
-In `ask-tui`, `/model` opens a searchable picker and `/model <name>` switches
-directly, keeping the conversation and changing the model for this run only.
+selection overrides the config default in both `ask` and `ask-tui`, but `--model`
+and `ASK_MODEL` still win. An invalid, unreadable, or rerouted saved selection
+stops startup rather than falling back; use an explicit override for one run or
+`ask /model <name>` to replace it. In `ask-tui`, `/model` opens a searchable picker
+and `/model <name>` switches directly, keeping the conversation and changing the
+model for this run only.
 
 **Instructions.** The one-shot CLI loads user-selected global and `--config`
 instruction files by default. Repository-selected instructions—the project

@@ -447,12 +447,17 @@ model that switches providers. Otherwise a cloned repository could send your
 attachments, history and key to its own server, or supply its own key so your
 requests go to an account it can read. Nor can they use `{env:NAME}`, which
 would copy any secret in your environment into a request. Ignored settings are
-named on stderr (in the TUI, in the transcript). Trust is stored in the state
-directory as a SHA-256 of the project's config file paths and contents, so a
-modified or added file needs trusting again. Old trust records still permit
-legacy settings but do not grant provider authorization; rerun `ask /trust` to
-enable provider configuration or switching. Project layers without provider authorization can still set the
-model on the same route, system prompt and similar preferences. Like attached
+named on stderr (in the TUI, in the transcript). `trust.json` is stored in the
+state directory and records a SHA-256 of the project's config file paths and
+contents, so a modified or added file needs trusting again. `ASK_STATE_DIR` and
+`XDG_STATE_HOME` must be absolute when used for project trust. Keep trust state
+outside untrusted checkouts. Ask refuses symlinked trust files and state
+directories and, on POSIX, refuses either if owned by another user or writable
+by group or other users. A refused record does not grant trust. Old trust
+records still permit legacy settings but do not grant provider authorization;
+rerun `ask /trust` to enable provider configuration or switching. Project layers
+without provider authorization can still set the model on the same route,
+system prompt and similar preferences. Like attached
 files, those are content the repository chose, and `--show-config` shows where
 each came from.
 

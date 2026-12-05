@@ -241,7 +241,10 @@ ask /untrust    # withdraws it
 Trust is stored with a hash of the files, so any change (say, after `git pull`)
 needs `ask /trust` again. Trust records made before provider authorization was
 added still cover legacy settings, but require `ask /trust` again to configure
-or switch providers.
+or switch providers. Keep `trust.json` in a user-owned state directory outside
+untrusted checkouts. `ASK_STATE_DIR` and `XDG_STATE_HOME` must be absolute for
+project trust, and on POSIX neither the file nor its state directory may be
+group- or world-writable.
 
 **Safety checks.** A config file that every user can write, or that another
 user owns, is not read, and that is always reported. Wrong types are errors that

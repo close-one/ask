@@ -26,7 +26,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { DEFAULT_BASE_URL, DEFAULT_MODEL } from "./chat.ts";
@@ -336,13 +336,16 @@ function unsafeReason(info: Stats): string | null {
   return null;
 }
 
-async function readConfigFile(file: string, noFollow = false): Promise<{ refused: string } | { text: string; mode: number }> {
+async function readConfigFile(file: string, noFollow = false, check = unsafeReason): Promise<{ refused: string } | { text: string; mode: number }> {
   // Check and read the same opened file. Non-blocking open lets us reject FIFOs.
   try {
+    const before = noFollow && !constants.O_NOFOLLOW ? await lstat(file) : undefined;
+    if (before?.isSymbolicLink()) return { refused: "symbolic links are not allowed" };
     const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (noFollow ? constants.O_NOFOLLOW ?? 0 : 0));
     try {
       const info = await handle.stat();
-      const refused = unsafeReason(info);
+      if (before && (before.dev !== info.dev || before.ino !== info.ino)) return { refused: "file changed while opening" };
+      const refused = check(info);
       if (refused) return { refused };
       return { text: await handle.readFile("utf8"), mode: info.mode & 0o777 };
     } finally {
@@ -546,16 +549,56 @@ export async function saveGlobalSetting(
 const PROVIDER_TRUST_VERSION = 1;
 interface TrustStore { version: 1; projects: Record<string, { hash: string; files: string[]; providerTrustVersion?: number }> }
 
-export function trustFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(stateDir(env), "trust.json");
+/** State that can select a request destination must not depend on the working directory. */
+function routingStateDir(env: NodeJS.ProcessEnv, purpose: string): string {
+  const variable = env["ASK_STATE_DIR"] ? "ASK_STATE_DIR" : "XDG_STATE_HOME";
+  const root = env[variable];
+  if (root && !path.isAbsolute(root)) throw new ConfigFileError(`${variable} must be absolute to ${purpose}`);
+  return stateDir(env);
 }
 
-async function readTrust(env: NodeJS.ProcessEnv): Promise<TrustStore> {
+export function trustFile(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(routingStateDir(env, "use project trust"), "trust.json");
+}
+
+function unsafeTrustOwnership(info: Stats): string | null {
+  if (process.platform === "win32") return null;
+  const uid = process.getuid?.();
+  if (uid !== undefined && info.uid !== uid) return "owned by another user";
+  return info.mode & 0o022 ? "writable by group or other users" : null;
+}
+
+async function checkTrustDirectory(file: string): Promise<void> {
+  const info = await lstat(path.dirname(file));
+  const reason = info.isDirectory() ? unsafeTrustOwnership(info) : "state directory is not a real directory";
+  if (reason) throw new ConfigFileError(`unsafe project trust state directory: ${reason}`);
+}
+
+async function readTrust(env: NodeJS.ProcessEnv, notes?: string[]): Promise<TrustStore> {
+  const empty: TrustStore = { version: 1, projects: {} };
+  let file: string | undefined;
   try {
-    const parsed = JSON.parse(await readFile(trustFile(env), "utf8")) as TrustStore;
-    if (parsed.version === 1 && isPlain(parsed.projects)) return parsed;
-  } catch { /* missing or unreadable: nothing is trusted */ }
-  return { version: 1, projects: {} };
+    file = trustFile(env);
+    await checkTrustDirectory(file);
+    const contents = await readConfigFile(file, true, (info) => info.isFile() ? unsafeTrustOwnership(info) : "not a regular file");
+    if ("refused" in contents) throw new ConfigFileError(contents.refused);
+    const parsed: unknown = JSON.parse(contents.text);
+    if (isPlain(parsed) && parsed["version"] === 1 && isPlain(parsed["projects"]) &&
+        Object.values(parsed["projects"]).every((record) => isPlain(record) && typeof record["hash"] === "string" &&
+          Array.isArray(record["files"]) && record["files"].every((item) => typeof item === "string"))) {
+      return parsed as unknown as TrustStore;
+    }
+    throw new ConfigFileError("invalid trust record format");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return empty;
+    const reason = error instanceof ConfigFileError ? error.message : error instanceof SyntaxError ? "invalid JSON"
+      : code === "ELOOP" ? "symbolic links are not allowed" : `cannot read trust records${code ? ` (${code})` : ""}`;
+    const message = `not reading ${file ? terminalField(file) : "project trust records"}: ${reason}`;
+    if (!notes) throw new ConfigFileError(message);
+    notes.push(message);
+    return empty;
+  }
 }
 
 /** Hash of every project config file's path and contents. */
@@ -605,9 +648,12 @@ export async function untrustProject(cwd: string, env: NodeJS.ProcessEnv = proce
 async function writeTrust(store: TrustStore, env: NodeJS.ProcessEnv): Promise<void> {
   const file = trustFile(env);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  await checkTrustDirectory(file);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    await rename(temporary, file);
+  } finally { await rm(temporary, { force: true }); }
 }
 
 // ---------------------------------------------------------------------------
@@ -851,13 +897,8 @@ export function selectModel(loaded: LoadedSettings, model: string): LoadedSettin
 }
 
 function modelSelectionFile(loaded: LoadedSettings, env: NodeJS.ProcessEnv): string {
-  // Unlike session data, this state selects a request destination. Don't read it
-  // from a state path resolved relative to whichever repository is open.
-  const variable = env["ASK_STATE_DIR"] ? "ASK_STATE_DIR" : "XDG_STATE_HOME";
-  const root = env[variable];
-  if (root && !path.isAbsolute(root)) throw new ConfigFileError(`${variable} must be absolute to use a saved model selection`);
   const scope = createHash("sha256").update(loaded.projectRoot).digest("hex");
-  return path.join(stateDir(env), "model-selections", `${scope}.json`);
+  return path.join(routingStateDir(env, "use a saved model selection"), "model-selections", `${scope}.json`);
 }
 
 /** A saved project selection sits below explicit launch overrides and above config. */
@@ -1046,7 +1087,7 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
   let trusted = false;
   let providersTrusted = false;
   if (files.length) {
-    const recorded = (await readTrust(env)).projects[root];
+    const recorded = (await readTrust(env, notes)).projects[root];
     trusted = recorded !== undefined && recorded.hash === await hashFiles(root, files);
     providersTrusted = trusted && recorded?.providerTrustVersion === PROVIDER_TRUST_VERSION;
     if (recorded && !trusted) notes.push(`project config in ${terminalField(root)} changed since it was trusted; run ask /trust again to allow its endpoint, providers and {env:} settings`);

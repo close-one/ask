@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -50,6 +50,64 @@ test("saved selections distinguish missing state from invalid or unsafe state", 
     await symlink(path.join(dir, "missing.json"), file);
     await assert.rejects(loadModelSelection(loaded, env), /symbolic links are not allowed/);
   }
+});
+
+test("project trust only uses absolute state overrides", async (t) => {
+  const { base, project, env, write } = await sandbox(t);
+  await write(path.join(project, "ask.json"), { endpoint: { url: "https://project.test/v1" } });
+  for (const variable of ["ASK_STATE_DIR", "XDG_STATE_HOME"]) {
+    const root = path.join(base, variable);
+    const absolute = { ...env, ASK_STATE_DIR: undefined, [variable]: root };
+    await trustProject(project, absolute);
+    assert.equal((await loadSettings({ cwd: project, env: absolute })).settings.endpoint.url, "https://project.test/v1");
+
+    const relative = { ...absolute, [variable]: path.relative(process.cwd(), root) };
+    const loaded = await loadSettings({ cwd: project, env: relative });
+    const diagnostic = new RegExp(`${variable} must be absolute to use project trust`);
+    assert.equal(loaded.settings.endpoint.url, undefined);
+    assert.match(loaded.notes.join("\n"), diagnostic);
+    await assert.rejects(trustProject(project, relative), diagnostic);
+    await assert.rejects(untrustProject(project, relative), diagnostic);
+  }
+});
+
+test("project trust refuses unsafe records and state directories", { skip: process.platform === "win32" }, async (t) => {
+  const { project, env, write } = await sandbox(t);
+  await write(path.join(project, "ask.json"), { endpoint: { url: "https://project.test/v1" } });
+  await trustProject(project, env);
+  const file = trustFile(env);
+  const dir = path.dirname(file);
+  const refused = async (reason: RegExp) => {
+    const loaded = await loadSettings({ cwd: project, env });
+    assert.equal(loaded.settings.endpoint.url, undefined);
+    assert.match(loaded.notes.join("\n"), reason);
+    await assert.rejects(trustProject(project, env), reason);
+  };
+
+  await chmod(file, 0o660);
+  await refused(/not reading .*trust\.json: writable by group or other users/);
+  await chmod(file, 0o600);
+  if (process.getuid?.() === 0) {
+    await chown(file, 65534, 65534);
+    await refused(/trust\.json: owned by another user/);
+    await chown(file, 0, 0);
+  }
+  await chmod(dir, 0o770);
+  await refused(/unsafe project trust state directory: writable by group or other users/);
+  await chmod(dir, 0o700);
+
+  const realFile = `${file}.real`;
+  await rename(file, realFile);
+  await symlink(realFile, file);
+  await refused(/trust\.json: symbolic links are not allowed/);
+  await rm(file);
+  await rename(realFile, file);
+  assert.equal((await loadSettings({ cwd: project, env })).settings.endpoint.url, "https://project.test/v1");
+
+  const realDir = `${dir}.real`;
+  await rename(dir, realDir);
+  await symlink(realDir, dir);
+  await refused(/unsafe project trust state directory: state directory is not a real directory/);
 });
 
 test("JSONC accepts comments and trailing commas, leaving strings untouched", () => {

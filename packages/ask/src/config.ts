@@ -952,6 +952,11 @@ export async function loadModelSelection(loaded: LoadedSettings, env = process.e
       if (code !== "ENOENT") return invalid(code === "ELOOP" ? "symbolic links are not allowed" : `cannot read the saved file${code ? ` (${code})` : ""}`);
       const parent = path.dirname(root);
       if (loaded.hasGitRoot || parent === root) return loaded;
+      // Even if Git can't report its root, don't inherit from outside a checkout.
+      // Treat any .git entry (including a worktree file) as a boundary.
+      const boundary = await lstat(path.join(root, ".git")).then(() => true,
+        (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+      if (boundary) return loaded;
       root = parent;
     }
   }

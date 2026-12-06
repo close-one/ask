@@ -169,7 +169,8 @@ named OpenAI-compatible provider. For example:
 selection overrides the config default in both `ask` and `ask-tui`, but `--model`
 and `ASK_MODEL` still win. When Git root detection is unavailable, the nearest
 saved selection at or above the current directory is used without loading any
-parent config. An invalid, unreadable, or rerouted selection blocks requests,
+parent config or crossing a `.git` boundary. Ask reports inheritance even with
+`--quiet`. An invalid, unreadable, or rerouted selection blocks requests,
 not inspection (`--show-config`, `/model`, or `/sessions`). Use an explicit
 override for one run or `ask /model <name>` to replace it. Relative state paths
 can still be used for session data, but Ask warns and ignores them for saved

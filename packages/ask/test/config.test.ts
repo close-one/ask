@@ -94,6 +94,25 @@ test("saved models are found from subdirectories without changing config scope",
   assert.throws(() => resolveModel(stale), /Refusing to fall back/);
 });
 
+test("saved models cannot cross a .git boundary when no Git root is detected", async (t) => {
+  const { project, env } = await sandbox(t);
+  await saveModelSelection(selectModel(await loadSettings({ cwd: project, env }), "outside"), env);
+  for (const entry of ["directory", "file"]) {
+    const repo = path.join(project, entry);
+    const child = path.join(repo, "child");
+    await mkdir(child, { recursive: true });
+    // Load the cwd-scoped config before creating the marker, independent of Git version.
+    const config = await loadSettings({ cwd: child, env });
+    const rootConfig = await loadSettings({ cwd: repo, env });
+    const marker = path.join(repo, ".git");
+    if (entry === "directory") await mkdir(marker);
+    else await writeFile(marker, "gitdir: ../metadata\n");
+    assert.equal(await loadModelSelection(config, env), config);
+    await saveModelSelection(selectModel(rootConfig, "inside"), env);
+    assert.equal((await loadModelSelection(config, env)).settings.model, "inside");
+  }
+});
+
 test("explicit trust rebuilds a corrupt safe store, but not an unsupported version", async (t) => {
   const { project, env, write } = await sandbox(t);
   await write(path.join(project, "ask.json"), { endpoint: { url: "https://project.test/v1" } });

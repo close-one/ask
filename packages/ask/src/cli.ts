@@ -755,8 +755,9 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   for (const note of loaded.notes) {
-    // A refused file can hold credentials someone else edited: never silenced.
-    if (!bool("quiet") || note.startsWith("not reading") || note.includes("run ask /trust again to authorize")) status.note(`-- ${note}`);
+    // Keep diagnostics that affect trust or request routing visible under --quiet.
+    if (!bool("quiet") || note.startsWith("not reading") || note.includes("run ask /trust again to authorize") ||
+        note.startsWith("using saved model selection from ")) status.note(`-- ${note}`);
   }
   const settings = loaded.settings;
   // Personal instructions are defaults; repository-selected prompt content
@@ -840,6 +841,14 @@ async function main(argv: string[]): Promise<number> {
 
   if (bool("clear") && (bool("new") || bool("reset") || bool("compact"))) {
     throw new UsageError("/clear cannot be combined with /new, /reset or /compact");
+  }
+
+  const hasTurnInput = Boolean(turnRefs.length || question || stdinText);
+  // Refuse an unusable route before a combined thread command can change history.
+  if (loaded.modelSelectionError && hasTurnInput &&
+      (bool("clear") || bool("new") || bool("reset") || switchTo !== undefined) &&
+      !bool("list-sessions") && !bool("show-session") && !bool("show-context")) {
+    throw new ConfigFileError(loaded.modelSelectionError);
   }
 
   if (switchTo !== undefined) {
@@ -991,7 +1000,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (turnRefs.length === 0 && !question && !stdinText) {
+  if (!hasTurnInput) {
     // Thread-management verbs on their own are complete commands.
     if (bool("new") || bool("clear") || bool("reset") || switchTo !== undefined) return 0;
     throw new UsageError("nothing to ask: give a prompt, an @path, or pipe stdin");

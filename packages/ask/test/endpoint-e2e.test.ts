@@ -74,14 +74,14 @@ async function workspace(t: TestContext, contents: string) {
   return { cwd, env, session };
 }
 
-function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv, stdin?: string) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = execFile(process.execPath, [CLI, ...args], { cwd, env, timeout: 10_000 },
       (error, stdout, stderr) => {
         if (error && typeof error.code !== "number") return reject(error);
         resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
       });
-    child.stdin?.end();
+    child.stdin?.end(stdin);
   });
 }
 
@@ -119,6 +119,41 @@ test("/model lists local choices and saves an offline selection for later reques
   assert.equal(JSON.parse(chosen.requests[0]!.body).model, "provider-fast");
   const overridden = await runCli(["--dry-run", "hello"], cwd, { ...env, ASK_MODEL: "env-choice" });
   assert.equal(JSON.parse(overridden.stdout).model, "env-choice");
+});
+
+test("--quiet still announces a model selection inherited from an ancestor", async (t) => {
+  const { cwd, env } = await workspace(t, "");
+  await userConfig(t, env, { model: "default-model" });
+  assert.equal((await runCli(["/model", "pinned-model"], cwd, env)).code, 0);
+  const child = path.join(cwd, "child");
+  await mkdir(child);
+  const preview = await runCli(["--quiet", "--dry-run", "hello"], child, env);
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).model, "pinned-model");
+  assert.match(preview.stderr, /using saved model selection from .*\(no Git root detected\)/);
+});
+
+test("a stale model selection preserves history when a thread command would send a request", async (t) => {
+  const local = await endpoint(t);
+  const { cwd, env, session } = await workspace(t, "");
+  await userConfig(t, env, { providers: { local: { settings: { baseURL: local.url } } } });
+  assert.equal((await runCli(["/model", "local/qwen"], cwd, env)).code, 0);
+  await userConfig(t, env, { providers: { renamed: { settings: { baseURL: local.url } } } });
+  const before = await readFile(session, "utf8");
+  for (const [command, args, stdin] of [
+    ["/reset", ["hello"], undefined],
+    ["/new", ["@widget.ts"], undefined],
+    ["/clear", [], "piped input"],
+  ] as const) {
+    const refused = await runCli(["--session", "review", command, ...args], cwd, env, stdin);
+    assert.equal(refused.code, 2, refused.stderr);
+    assert.match(refused.stderr, /saved model selection.*local\/qwen.*Refusing to fall back/);
+    assert.equal(await readFile(session, "utf8"), before, `${command} must not modify the thread`);
+  }
+  assert.equal(local.requests.length, 0);
+  const bare = await runCli(["--session", "review", "/reset"], cwd, env);
+  assert.equal(bare.code, 0, bare.stderr);
+  await assert.rejects(readFile(session, "utf8"), { code: "ENOENT" });
 });
 
 test("a stale saved selection cannot send requests or history to the legacy endpoint", async (t) => {

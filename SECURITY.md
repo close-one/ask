@@ -293,8 +293,12 @@ directory under your control, outside untrusted repositories. Relative state pat
 are ignored with a warning for model selection and do not block ordinary runs.
 If Git root detection is unavailable, Ask checks for a saved selection in the
 current directory and then its ancestors without loading their configuration.
+The search stops at a `.git` entry, including a worktree file. An inherited
+selection is always announced, even with `--quiet`.
 A missing record is normal, but unreadable, invalid, or rerouted records block
-requests unless `--model` or `ASK_MODEL` explicitly selects a model.
+requests unless `--model` or `ASK_MODEL` explicitly selects a model. A thread
+command combined with request input is refused before it modifies history;
+standalone thread commands can still run locally.
 The saved record pins a provider ID, not its URL: changes to trusted provider
 settings still take effect. `/model` listing and switching make no network
 requests. Switching inside `ask-tui` changes only that running chat.

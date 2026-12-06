@@ -1719,6 +1719,57 @@ test("transcript scrollbar spacing is reserved only while content overflows", as
   } finally { await setup.dispose(); await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("transcript scrollbar marks prompt locations across the full scroll extent", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-scrollbar-markers-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const setup = await createTestRenderer({ width: 110, height: 35, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const answer = Array.from({ length: 60 }, (_, index) => `Line ${index}`).join("\n\n");
+  const client: ChatClient = { chat: { completions: { async create() {
+    return { id: "test", object: "chat.completion", created: 0, model: "test", choices: [
+      { index: 0, finish_reason: "stop", logprobs: null, message: { role: "assistant", refusal: null, content: answer } },
+    ] };
+  } } } };
+  const ui = mountChatUI(setup.renderer, new TuiChat(client, { cwd }), "test");
+  for (const prompt of ["First prompt", "Second prompt"]) {
+    ui.input.setText(prompt); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+    await waitUntilIdle(ui); await setup.flush();
+  }
+  const { transcript } = ui;
+  const bar = transcript.verticalScrollBar;
+  function markerRows() {
+    const column = bar.x + bar.width - 2;
+    return setup.captureCharFrame().split("\n").flatMap((line, row) => line[column] === "▪" ? [row - bar.y] : []);
+  }
+
+  assert.equal(bar.visible, true);
+  assert.ok(transcript.scrollTop > 0);
+  const atBottom = markerRows();
+  transcript.scrollTo(0); await setup.flush();
+  const prompts = transcript.getChildren().filter((child) => child.id.startsWith("user-"));
+  assert.equal(prompts.length, 2);
+  const expectedRows = () => prompts.map((prompt) =>
+    Math.floor((prompt.screenY - transcript.content.y) * bar.height / transcript.scrollHeight));
+  assert.deepEqual(markerRows(), expectedRows(), "only user prompts have a marker, even when offscreen");
+  assert.deepEqual(atBottom, markerRows(), "scrolling moves the thumb, not the markers");
+
+  setup.resize(110, 50); await setup.flush();
+  assert.deepEqual(markerRows(), expectedRows());
+  assert.notDeepEqual(markerRows(), atBottom, "markers rescale with the scrollbar");
+  setup.resize(110, 300); await setup.flush();
+  assert.equal(bar.visible, false);
+  assert.doesNotMatch(setup.captureCharFrame(), /▪/);
+  setup.resize(110, 35); await setup.flush();
+  assert.deepEqual(markerRows(), atBottom);
+
+  ui.input.setText("/clear"); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+  await waitUntilIdle(ui); await setup.flush();
+  transcript.add(new TextRenderable(setup.renderer, { content: answer, width: "100%", flexShrink: 0 }));
+  await setup.flush();
+  assert.equal(bar.visible, true);
+  assert.deepEqual(markerRows(), [], "overflow after clearing must not bring back old markers");
+});
+
 test("/clear clears the transcript and proposals while retaining attachments, skills and theme", async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-clear-ui-"));
   const setup = await createTestRenderer({ width: 120, height: 45, kittyKeyboard: true });

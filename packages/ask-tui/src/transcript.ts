@@ -1,6 +1,6 @@
 import {
   BoxRenderable, MarkdownRenderable, SyntaxStyle, TextRenderable, StyledText,
-  bold, fg, italic, strikethrough, type CliRenderer, type ScrollBoxRenderable, type TextChunk,
+  bold, fg, italic, parseColor, strikethrough, type CliRenderer, type ScrollBoxRenderable, type TextChunk,
 } from "@opentui/core";
 import type { Token } from "marked";
 import { sanitizeForTerminal, terminalField } from "@codehaus-au/ask/internal/terminal";
@@ -29,6 +29,7 @@ function inlineChunks(tokens: readonly Token[]): TextChunk[] {
 
 export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRenderable, theme: TuiTheme, updateView: UpdateView = "diff") {
   let serial = 0;
+  const userMessages: BoxRenderable[] = [];
   const markdownText = new Set<TextRenderable>();
   const caps: { text: TextRenderable; glyph: string }[] = [];
   const updatePanels = new Map<string, ReturnType<typeof createUpdatePanel>[]>();
@@ -39,6 +40,26 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     "markup.strong": { bold: true },
     "markup.raw": { fg: theme.palette.code },
   }, renderer.nativeScene);
+
+  transcript.renderAfter = (buffer) => {
+    const bar = transcript.verticalScrollBar;
+    if (!userMessages.length || !bar.visible || bar.height < 1 || bar.width < 2) return;
+    const height = bar.height;
+    const contentY = transcript.content.y; // Includes the scroll offset, just like message.screenY.
+    const scrollHeight = transcript.scrollHeight;
+    if (scrollHeight < 1) return;
+    const x = bar.x + bar.width - 2; // The last padding column keeps the thumb unobscured.
+    const y = bar.y;
+    const color = parseColor(theme.palette.accent);
+    const rows = new Set<number>();
+    for (const message of userMessages) {
+      const offset = message.screenY - contentY;
+      const row = Math.min(height - 1, Math.max(0, Math.floor(offset * height / scrollHeight)));
+      if (rows.has(row)) continue;
+      rows.add(row);
+      buffer.drawText("▪", x, y + row, color);
+    }
+  };
 
   function addText(content: string, color = "#9baac1") {
     transcript.add(new TextRenderable(renderer, {
@@ -69,6 +90,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     message.add(panel);
     message.add(cap(`${id}-bottom-cap`, "▀"));
     transcript.add(message);
+    userMessages.push(message);
   }
 
   function addMarkdown(content: string) {
@@ -159,6 +181,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     for (const text of markdownText) if (!text.isDestroyed) text.destroyRecursively();
     markdownText.clear();
     caps.length = 0;
+    userMessages.length = 0;
     transcript.scrollTo(0);
   }
 
@@ -190,6 +213,6 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
       style.registerStyle("markup.raw", { fg: theme.palette.code });
     },
     resize() { for (const { text, glyph } of caps) text.content = glyph.repeat(renderer.width); },
-    dispose() { markdownText.clear(); caps.length = 0; updatePanels.clear(); reviews.clear(); style.destroy(); },
+    dispose() { markdownText.clear(); caps.length = 0; userMessages.length = 0; updatePanels.clear(); reviews.clear(); style.destroy(); },
   };
 }

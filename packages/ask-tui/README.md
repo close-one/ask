@@ -115,7 +115,9 @@ sidebar divider retain their own mouse behavior; clicks inside the editor
 still position its cursor normally.
 
 User messages have a contrasting background and left border; replies appear
-without separate `You`/`Assistant` label lines.
+without separate `You`/`Assistant` label lines. When the transcript scrolls,
+small markers beside the scrollbar show where user messages begin in the full
+history, including messages outside the current view.
 
 ### Command and context popups
 

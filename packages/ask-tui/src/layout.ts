@@ -11,12 +11,13 @@ export const CHAT_MIN_COLUMNS = 60;
 export const COMPOSER_PADDING = 2;
 const SIDEBAR_DEFAULT_COLUMNS = 32;
 const COMPOSER_BORDER_COLUMNS = 1;
-const COMPOSER_INPUT_ROWS = 4;
-const COMPOSER_ROWS = COMPOSER_INPUT_ROWS + 2;
+const MAX_COMPOSER_INPUT_ROWS = 20;
+// One row each for the heading, transcript, status and footer, plus two caps.
+const MIN_NON_INPUT_ROWS = 6;
 const sidebarHeading = (text: string) => fg("#f8fafc")(bold(text));
 
 export function createChatLayout(renderer: CliRenderer, model: string, cwd: string, events: {
-  onSubmit(): void; onContentChange(): void; onCursorChange(): void;
+  onSubmit(): void; onContentChange(): void; onCursorChange(): void; onComposerResize(): void;
 }) {
   const root = new BoxRenderable(renderer, {
     width: "100%", height: "100%", flexDirection: "column", padding: 1,
@@ -38,7 +39,7 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   main.add(transcript);
   const status = new TextRenderable(renderer, { content: "Ready · /help for commands", fg: "#9baac1", height: 1, flexShrink: 0, wrapMode: "none" });
   main.add(status);
-  const composer = new BoxRenderable(renderer, { height: COMPOSER_ROWS, flexDirection: "column", flexShrink: 0, overflow: "visible" });
+  const composer = new BoxRenderable(renderer, { flexDirection: "column", flexShrink: 0, overflow: "visible" });
   const composerFooter = new BoxRenderable(renderer, { flexDirection: "column", flexShrink: 0, gap: 0, overflow: "visible" });
   main.add(composerFooter);
   composerFooter.add(composer);
@@ -49,13 +50,13 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   const topCap = cap("composer-top-cap", "▄");
   const bottomCap = cap("composer-bottom-cap", "▀");
   const inputArea = new BoxRenderable(renderer, {
-    id: "composer-input-area", width: "100%", height: COMPOSER_INPUT_ROWS,
+    id: "composer-input-area", width: "100%",
     flexShrink: 0, paddingX: COMPOSER_PADDING, backgroundColor: "#1b2533",
     border: ["left"], borderColor: "#82cfff",
   });
   composer.add(topCap); composer.add(inputArea); composer.add(bottomCap);
   const picker = new BoxRenderable(renderer, {
-    id: "composer-popup", position: "absolute", bottom: COMPOSER_ROWS, left: 0, width: "100%",
+    id: "composer-popup", position: "absolute", bottom: "100%", left: 0, width: "100%",
     zIndex: 100, visible: false, border: true, borderColor: "#82cfff",
     backgroundColor: "#1b2533", flexDirection: "column", title: "Files / folders",
   });
@@ -92,14 +93,37 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   });
   const footerRight = new TextRenderable(renderer, { content: "Tokens: —", fg: "#82cfff", height: 1, flexShrink: 0, wrapMode: "none" });
   footer.add(footerLeft); footer.add(footerRight); composerFooter.add(footer);
+  let inputRows = 1;
+  function resizeInput() {
+    // The area's size callback already has its new width, before the editor viewport catches up.
+    const width = inputArea.width - 2 * COMPOSER_PADDING - COMPOSER_BORDER_COLUMNS;
+    if (width < 1) return false;
+    const limit = Math.max(1, Math.min(MAX_COMPOSER_INPUT_ROWS, Math.floor(renderer.height * 2 / 3)));
+    const lines = input.editorView.measureForDimensions(width, limit)?.lineCount ?? 1;
+    const rows = Math.max(1, Math.min(limit, renderer.height - MIN_NON_INPUT_ROWS, lines));
+    if (rows === inputRows) return false;
+    inputRows = rows;
+    input.height = rows;
+    updateSpacing();
+    return true;
+  }
+  function updateSpacing() {
+    // On short terminals, give the draft space before adding decorative gaps.
+    const spare = renderer.height - inputRows - MIN_NON_INPUT_ROWS;
+    main.gap = spare >= 5 ? 1 : 0;
+    root.paddingY = spare >= 2 ? 1 : 0;
+  }
   const input = new TextareaRenderable(renderer, {
-    id: "composer", height: COMPOSER_INPUT_ROWS, flexShrink: 0, width: "100%",
+    id: "composer", height: inputRows, flexShrink: 0, width: "100%",
     backgroundColor: "#1b2533", focusedBackgroundColor: "#1b2533",
     textColor: "#e2e8f0", cursorColor: "#82cfff", placeholder: "Ask a question… @ to attach context",
     keyBindings: [{ name: "return", action: "submit" }, { name: "return", shift: true, action: "newline" }],
-    ...events,
+    onSubmit: events.onSubmit, onCursorChange: events.onCursorChange,
+    onContentChange: () => { resizeInput(); events.onContentChange(); },
   });
   inputArea.add(input);
+  inputArea.onSizeChange = () => { if (resizeInput()) events.onComposerResize(); };
+  updateSpacing();
   composer.onMouseDown = (event) => {
     if (event.target === topCap || event.target === bottomCap || event.target === inputArea) {
       event.preventDefault(); input.focus();
@@ -197,9 +221,11 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   return {
     root, transcript, status, composer, input, picker, pickerMetadata, pickerRows, pickerHint,
     sidebar, sidebarDivider, footerLeft, footerRight, refreshSummary,
+    get composerRows() { return inputRows + 2; },
     resize() {
       sidebarDrag = null; dividerHovered = false; updateDividerAppearance();
       topCap.content = "▄".repeat(renderer.width); bottomCap.content = "▀".repeat(renderer.width);
+      resizeInput(); updateSpacing();
     },
   };
 }

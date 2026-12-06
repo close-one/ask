@@ -40,6 +40,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     onSubmit: () => { void submit(); },
     onContentChange: () => { if (!recalling) completion?.contentChanged(); },
     onCursorChange: () => { if (!recalling) completion?.refresh(); },
+    onComposerResize: () => completion?.refresh(),
   });
   const { root, input, status, picker, transcript } = layout;
   const view = createTranscript(renderer, transcript, theme, options.updateView);

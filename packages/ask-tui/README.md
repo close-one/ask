@@ -102,6 +102,11 @@ component with `.` to reveal matching hidden entries, for example `@.` or
 `@src/.config` (or `/attach src/.`). A period in a normal filename extension
 does not reveal hidden paths. Secret/build-directory skip rules still apply.
 
+The composer starts at one line and grows with newlines and wrapped text, up to
+20 lines or two-thirds of the terminal height, whichever is smaller. On very
+short terminals it leaves room for the rest of the layout. Longer drafts scroll
+inside the composer.
+
 The composer has a blue left border matching user messages, two columns of
 inner padding on each side, and half-block
 top/bottom caps (`▄` / `▀`) for visual spacing. Terminal rows remain whole cells;

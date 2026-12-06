@@ -399,8 +399,8 @@ test("composer has horizontal padding and half-block caps that track pane and te
     const client: ChatClient = { chat: { completions: { async create() { throw new Error("layout must not ask the model"); } } } };
     const ui = mountChatUI(setup.renderer, new TuiChat(client, { cwd }), "test");
     ui.input.setText("Hello"); ui.input.gotoBufferEnd(); await setup.flush();
-    assert.equal(ui.composer.height, 6);
-    assert.equal(ui.input.height, 4);
+    assert.equal(ui.composer.height, 3);
+    assert.equal(ui.input.height, 1);
     assert.equal(ui.input.x, ui.composer.x + 3);
     assert.equal(ui.input.y, ui.composer.y + 1);
     assert.equal(ui.input.width, ui.composer.width - 5);
@@ -419,6 +419,7 @@ test("composer has horizontal padding and half-block caps that track pane and te
     assertCaps();
     assert.match(setup.captureCharFrame().split("\n")[ui.input.y]!.slice(ui.composer.x), /^│  Hello/);
     ui.input.setText("x".repeat(ui.input.width + 1)); ui.input.gotoBufferEnd(); await setup.flush();
+    assert.equal(ui.input.height, 2);
     const wrapped = setup.captureCharFrame().split("\n");
     assert.equal(wrapped[ui.input.y]!.slice(ui.composer.x, ui.input.x), "│  ");
     assert.equal(wrapped[ui.input.y]!.slice(ui.input.x + ui.input.width, ui.composer.x + ui.composer.width), "  ");
@@ -446,6 +447,45 @@ test("composer has horizontal padding and half-block caps that track pane and te
     await setup.dispose();
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test("composer follows the draft's wrapped height up to both viewport limits", async (t) => {
+  const setup = await createTestRenderer({ width: 100, height: 40, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("must not submit"); } } } };
+  const ui = mountChatUI(setup.renderer, new TuiChat(client, { cwd: process.cwd() }), "test");
+  await setup.flush();
+  assert.equal(ui.input.height, 1);
+
+  ui.input.setText("word ".repeat(16).trimEnd()); await setup.flush();
+  assert.equal(ui.input.height, 1);
+  setup.resize(55, 40); await setup.flush();
+  assert.equal(ui.input.height, 2, "narrower editor rewraps the draft");
+  setup.resize(100, 40); await setup.flush();
+  assert.equal(ui.input.height, 1);
+
+  const draft = Array.from({ length: 28 }, (_, i) => `Line ${i + 1}`).join("\n") + " @a";
+  ui.setCandidates(["a.ts"]);
+  ui.input.setText(draft); ui.input.gotoBufferEnd(); await setup.flush();
+  assert.equal(ui.input.height, 20);
+  assert.equal(ui.picker.visible, true);
+  assert.equal(ui.picker.y + ui.picker.height, ui.composer.y);
+  assert.ok(ui.input.scrollY > 0);
+  assert.match(setup.captureCharFrame(), /Line 28 @a/);
+  setup.resize(100, 25); await setup.flush();
+  assert.equal(ui.input.height, 16, "two thirds is rounded down to a whole row");
+  assert.equal(ui.picker.y + ui.picker.height, ui.composer.y);
+  assert.ok(ui.picker.y >= 0);
+  assert.ok(ui.footerRight.y < setup.renderer.height);
+  assert.equal(ui.input.plainText, draft);
+  assert.match(setup.captureCharFrame(), /Line 28 @a/);
+
+  ui.input.setText("one\ntwo\n"); await setup.flush();
+  assert.equal(ui.input.height, 3, "trailing blank lines are editable rows");
+  ui.input.clear(); await setup.flush();
+  assert.equal(ui.input.height, 1);
+  assert.equal(ui.input.scrollY, 0);
+  assert.equal(ui.picker.visible, false);
 });
 
 test("sidebar divider drags across pane boundaries, clamps safely and remembers session width", async () => {

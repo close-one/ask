@@ -216,7 +216,8 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     const metadataRows = mode === "context" ? 2 : 0;
     pickerMetadata.visible = metadataRows > 0;
     if (metadataRows) pickerMetadata.content = `Working directory: ${terminalField(chat.sessionStats.cwd)}\nSession: ${chat.sessionStats.turns} response(s) · ${chat.pendingCount} pending file(s)`;
-    const count = Math.max(1, Math.min(7, renderer.height - 14 - metadataRows - (mode === "context" ? 4 : 0)));
+    const count = Math.max(1, Math.min(7,
+      renderer.height - Math.max(14, layout.composerRows + 5) - metadataRows - (mode === "context" ? 4 : 0)));
     const start = Math.max(0, selected - count + 1);
     const visible = matches.slice(start, start + count);
     const renderItem = (item: PopupItem) => `${item === matches[selected] ? "›" : " "} ${terminalField(item.label)}${item.description ? `  ${terminalField(item.description)}` : ""}`;

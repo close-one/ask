@@ -107,6 +107,12 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     }
   }
 
+  let waitingTimer: ReturnType<CliRenderer["clock"]["setInterval"]> | undefined;
+  function stopWaiting() {
+    if (waitingTimer !== undefined) renderer.clock.clearInterval(waitingTimer);
+    waitingTimer = undefined;
+  }
+
   async function submit() {
     if (state.working || !state.alive) return;
     const original = input.plainText;
@@ -116,7 +122,6 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     clipboard.submitted();
     state.working = true; picker.visible = false; input.setText("");
     syncUpdates();
-    let timer: ReturnType<typeof setInterval> | undefined;
     try {
       const command = await dispatchCommand(text, chat, {
         quit: () => renderer.destroy(), clear: () => { generation++; if (state.alive) view.clear(); }, review, rejected: view.rejected,
@@ -133,12 +138,18 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
       });
       if (command === "return" || !state.alive) return;
       if (command === "prompt") {
-        view.addUserMessage(text); status.content = `Waiting for ${terminalField(model)}…`;
-        // Only a model request shows the waiting timer; local commands do not.
-        const started = Date.now();
-        timer = setInterval(() => {
-          if (state.alive) status.content = `Waiting for ${terminalField(model)}… ${((Date.now() - started) / 1000).toFixed(1)}s · no automatic follow-up`;
-        }, 250);
+        view.addUserMessage(text);
+        // Only model requests animate; local commands do not.
+        const frames = "⠁⠂⠄⡀⡈⡐⡠⣀⣁⣂⣄⣌⣔⣤⣥⣦⣮⣶⣷⣿⡿⠿⢟⠟⡛⠛⠫⢋⠋⠍⡉⠉⠑⠡⢁";
+        const label = `Waiting for ${terminalField(model)}…`;
+        const started = renderer.clock.now();
+        let frame = 0;
+        const tick = () => {
+          status.content = `${frames[frame]} ${label} ${((renderer.clock.now() - started) / 1000).toFixed(1)}s · no automatic follow-up`;
+          frame = (frame + 1) % frames.length;
+        };
+        tick();
+        waitingTimer = renderer.clock.setInterval(tick, 100);
         const reply = await chat.submit(original, refreshSummary);
         if (!state.alive) return;
         if (reply.missing.length) addText(`Removed attachments that no longer exist: ${reply.missing.map(terminalField).join(", ")}`, "#fcd34d");
@@ -168,7 +179,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
         }
       }
     } finally {
-      if (timer) clearInterval(timer);
+      stopWaiting();
       state.working = false;
       if (state.alive) { syncUpdates(); input.focus(); completion!.refresh(); refreshSummary(); }
     }
@@ -214,6 +225,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
   renderer.on("resize", resize);
   renderer.once("destroy", () => {
     state.alive = false;
+    stopWaiting();
     completion!.dispose(); clipboard.dispose();
     renderer.removeListener("resize", resize);
     renderer.keyInput.removeListener("keypress", keypress);

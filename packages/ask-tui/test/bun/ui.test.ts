@@ -97,9 +97,20 @@ test("401s leave prompts recallable without creating turns, leaking the key, or 
   assert.match(setup.captureCharFrame(), /401:/);
   assert.doesNotMatch(setup.captureCharFrame(), /PRIVATE-MARKER/);
   draft("testing again"); setup.mockInput.pressEnter(); await secondStarted;
+  const spinner = /([\u2801-\u28ff]) Waiting for stub… \d+\.\ds · no automatic follow-up/;
+  const firstFrame = await setup.waitForFrame((frame) => spinner.test(frame));
+  const firstGlyph = spinner.exec(firstFrame)?.[1];
+  let nextGlyph = firstGlyph;
+  for (let attempt = 0; attempt < 30 && nextGlyph === firstGlyph; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await setup.flush();
+    nextGlyph = spinner.exec(setup.captureCharFrame())?.[1];
+  }
+  assert.ok(nextGlyph && nextGlyph !== firstGlyph, "spinner advances while the request is pending");
   draft("unfinished"); finish(); await waitUntilIdle(ui); await setup.flush();
   assert.equal(ui.input.plainText, "unfinished");
   assert.match(setup.captureCharFrame(), /kept your current draft/);
+  assert.doesNotMatch(setup.captureCharFrame(), /Waiting for stub/);
   assert.equal(await arrow("up"), "testing again"); assert.equal(await arrow("up"), "testing");
   assert.equal(await arrow("down"), "testing again"); assert.equal(await arrow("down"), "unfinished");
   assert.equal(chat.sessionStats.turns, 0); assert.equal(chat.savedTurns.length, 0);

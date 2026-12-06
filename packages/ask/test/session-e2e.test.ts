@@ -70,15 +70,17 @@ async function workspace(): Promise<{ cwd: string; state: string }> {
   return { cwd, state };
 }
 
+type CliOptions = { cwd: string; state: string; url: string; env?: NodeJS.ProcessEnv };
+
 /**
- * Run the CLI and return stdout. stdin is closed immediately: like `cat`, `ask`
+ * Run the CLI and capture both streams. stdin is closed immediately: like `cat`, `ask`
  * reads piped input until EOF, so an open-but-silent stdin would hang.
  * `--session` opts in explicitly, since stdout here is a pipe, not a terminal.
  */
-async function runCli(
+async function runCliCapture(
   args: string[],
-  options: { cwd: string; state: string; url: string; env?: NodeJS.ProcessEnv },
-): Promise<string> {
+  options: CliOptions,
+): Promise<{ stdout: string; stderr: string }> {
   const child = spawn(process.execPath, [CLI, ...args], {
     cwd: options.cwd,
     stdio: ["pipe", "pipe", "pipe"],
@@ -105,6 +107,11 @@ async function runCli(
     child.on("close", (exitCode) => resolve(exitCode ?? -1));
   });
   if (code !== 0) throw new Error(`ask exited ${code}: ${stderr}`);
+  return { stdout, stderr };
+}
+
+async function runCli(args: string[], options: CliOptions): Promise<string> {
+  const { stdout, stderr } = await runCliCapture(args, options);
   // Status lines go to stderr; tests care about both.
   return `${stdout}${stderr}`;
 }
@@ -459,10 +466,10 @@ test("/compact --dry-run shows the summarisation request without sending it", as
     await runCli(["--session", "c4", "@widget.ts first"], base);
     const before = endpoint.requests.length;
 
-    const output = await runCli(["/compact", "--session", "c4", "--dry-run"], base);
+    const { stdout } = await runCliCapture(["/compact", "--session", "c4", "--dry-run"], base);
     assert.equal(endpoint.requests.length, before, "nothing sent");
 
-    const request = JSON.parse(output) as Received;
+    const request = JSON.parse(stdout) as Received;
     assert.equal(request.messages[0]!.role, "system");
     assert.match(request.messages[0]!.content, /Invent nothing/);
     assert.equal("tools" in request, false);

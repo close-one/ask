@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/codehausau/ask/compare/ask-tui-v0.3.0...ask-tui-v0.4.0) (2026-11-30)
+
+
+### Features
+
+* share named CLI and TUI threads and recall prompts with arrow keys ([b359223](https://github.com/codehausau/ask/commit/b35922321ca089b83ee59c8571f7ea19fe7e2985))
+* **tui:** rename saved threads across the CLI and TUI ([e6ab1e5](https://github.com/codehausau/ask/commit/e6ab1e56b14b2ec6f8e7527f4b8c1a2ecd88645e))
+
+
+### Bug Fixes
+
+* show saved threads when switching without a name ([fbb81f9](https://github.com/codehausau/ask/commit/fbb81f9eb8e97512aa4f75ae542c510cb7da9aa6))
+* **tui:** create a saved thread immediately with /new ([1f1b40b](https://github.com/codehausau/ask/commit/1f1b40b24aeeb6827bfdafc33e24fb2995d83cfb))
+* **tui:** recall submitted prompts after provider errors ([96c538b](https://github.com/codehausau/ask/commit/96c538bfd6950a87cab229173504a64616f8167b))
+
 ## [0.3.0](https://github.com/codehausau/ask/compare/ask-tui-v0.2.0...ask-tui-v0.3.0) (2026-11-25)
 
 

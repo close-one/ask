@@ -71,6 +71,43 @@ test("project trust only uses absolute state overrides", async (t) => {
   }
 });
 
+test("saved models are found from subdirectories without changing config scope", async (t) => {
+  const { global, project, env, write } = await sandbox(t);
+  const child = path.join(project, "one", "two");
+  await mkdir(child, { recursive: true });
+  const file = path.join(global, "ask.json");
+  await write(file, { providers: { local: { settings: { baseURL: "http://localhost:1234/v1" } } } });
+  await write(path.join(project, "ask.json"), { system: "parent config" });
+  await saveModelSelection(selectModel(await loadSettings({ cwd: project, env }), "local/qwen"), env);
+  const config = await loadSettings({ cwd: child, env });
+  const pinned = await loadModelSelection(config, env);
+  assert.equal(pinned.projectRoot, child);
+  assert.equal(pinned.settings.system, undefined);
+  assert.equal(pinned.settings.model, "local/qwen");
+  assert.match(pinned.notes.join("\n"), /using saved model selection from .*no Git root detected/);
+  await saveModelSelection(selectModel(config, "local/child"), env);
+  assert.equal((await loadModelSelection(config, env)).settings.model, "local/child");
+
+  await write(file, {});
+  const stale = await loadModelSelection(await loadSettings({ cwd: child, env }), env, true);
+  assert.match(describeSettings(stale), /Model selection unavailable:.*local\/child/);
+  assert.throws(() => resolveModel(stale), /Refusing to fall back/);
+});
+
+test("explicit trust rebuilds a corrupt safe store, but not an unsupported version", async (t) => {
+  const { project, env, write } = await sandbox(t);
+  await write(path.join(project, "ask.json"), { endpoint: { url: "https://project.test/v1" } });
+  await trustProject(project, env);
+  await write(trustFile(env), "{");
+  const before = await loadSettings({ cwd: project, env });
+  assert.equal(before.settings.endpoint.url, undefined);
+  assert.match(before.notes.join("\n"), /invalid JSON/);
+  assert.equal((await trustProject(project, env)).rebuilt, true);
+  assert.equal((await loadSettings({ cwd: project, env })).settings.endpoint.url, "https://project.test/v1");
+  await write(trustFile(env), { version: 2, projects: {} });
+  await assert.rejects(trustProject(project, env), /unsupported trust store version/);
+});
+
 test("project trust refuses unsafe records and state directories", { skip: process.platform === "win32" }, async (t) => {
   const { project, env, write } = await sandbox(t);
   await write(path.join(project, "ask.json"), { endpoint: { url: "https://project.test/v1" } });

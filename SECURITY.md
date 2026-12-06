@@ -28,7 +28,7 @@ will *not* do.
 | Nothing is written to your source tree unless you authorize it | CLI `/write` and `/create` explicitly name targets; TUI proposals require Review or `/review`, then Apply or `/apply` |
 | Credential-named attachments are filtered | `.env*`, `ask.json`, `ask.jsonc`, `*.pem`, `*.key`, `*.p12`, `id_rsa`, `credentials.json` and similar are skipped even when named explicitly; only the CLI offers `--include-secrets` |
 | An untrusted repository cannot choose your endpoint, provider or key | Project configuration cannot set `endpoint` or `providers`, change the selected provider, or use `{env:}` without `ask /trust`; trust records without provider authorization must be renewed before provider changes take effect |
-| An invalid project model selection does not silently reroute requests | Both interfaces honor the saved `/model` selection at launch unless `--model` or `ASK_MODEL` overrides it. An unreadable, invalid or rerouted selection stops startup instead of falling back |
+| An invalid project model selection does not silently reroute requests | Both interfaces honor the saved `/model` selection unless `--model` or `ASK_MODEL` overrides it. An unreadable, invalid or rerouted selection blocks requests instead of falling back; local inspection still works |
 
 ### Differences between the interfaces
 
@@ -289,9 +289,12 @@ state directory (`ASK_STATE_DIR`, otherwise `$XDG_STATE_HOME/ask` or
 and directories with mode `0700`, and saves only the selection ID and its
 provider ID (or `null` for the legacy endpoint), not the URL, credentials or
 thread data. State-directory environment overrides must be absolute; keep the
-directory under your control, outside untrusted repositories. A missing record
-is normal, but unreadable, invalid, or rerouted records stop startup in both
-interfaces unless `--model` or `ASK_MODEL` explicitly selects a model.
+directory under your control, outside untrusted repositories. Relative state paths
+are ignored with a warning for model selection and do not block ordinary runs.
+If Git root detection is unavailable, Ask checks for a saved selection in the
+current directory and then its ancestors without loading their configuration.
+A missing record is normal, but unreadable, invalid, or rerouted records block
+requests unless `--model` or `ASK_MODEL` explicitly selects a model.
 The saved record pins a provider ID, not its URL: changes to trusted provider
 settings still take effect. `/model` listing and switching make no network
 requests. Switching inside `ask-tui` changes only that running chat.
@@ -453,7 +456,9 @@ contents, so a modified or added file needs trusting again. `ASK_STATE_DIR` and
 `XDG_STATE_HOME` must be absolute when used for project trust. Keep trust state
 outside untrusted checkouts. Ask refuses symlinked trust files and state
 directories and, on POSIX, refuses either if owned by another user or writable
-by group or other users. A refused record does not grant trust. Old trust
+by group or other users. A refused record does not grant trust. An explicit
+`ask /trust` can rebuild a corrupt store only if the file and location pass
+those checks; other projects must then be trusted again. Old trust
 records still permit legacy settings but do not grant provider authorization;
 rerun `ask /trust` to enable provider configuration or switching. Project layers
 without provider authorization can still set the model on the same route,

@@ -47,6 +47,7 @@ import {
   loadSettings,
   modelChoices,
   resolveModel,
+  retargetedKeyHint,
   saveModelSelection,
   selectedModel,
   selectModel,
@@ -273,8 +274,9 @@ function checkEndpoint(baseURL: string | undefined, allowInsecureHttp: boolean):
 }
 
 /** Say where a key can go, and what is no longer read, so a missing key is not a dead end. */
-async function missingKeyError(loaded: LoadedSettings, { apiKeySetting: keySetting, retargeted }: ModelRoute): Promise<ConfigError> {
-  if (retargeted) return new ConfigError("no API key: --base-url changes the destination; pass --api-key for the new URL (inherited credentials are not sent).");
+async function missingKeyError(loaded: LoadedSettings, route: ModelRoute): Promise<ConfigError> {
+  if (route.retargeted) return new ConfigError(retargetedKeyHint(route));
+  const keySetting = route.apiKeySetting;
   // .env files that earlier versions read: the working directory and install location.
   const legacy = await legacyEnvNotice([
     path.join(process.cwd(), ".env"), path.resolve(HERE, "..", "..", ".env"), path.resolve(HERE, "..", ".env"),
@@ -694,6 +696,7 @@ async function main(argv: string[]): Promise<number> {
       const trusted = await trustProject(process.cwd());
       process.stdout.write([
         `Trusted ${terminalField(trusted.root)}:`, ...trusted.files.map((file) => `  ${terminalField(file)}`),
+        ...(trusted.rebuilt ? ["Rebuilt the corrupt trust store; other projects must be trusted again."] : []),
         ...(trusted.unlocks.length ? ["Now allowed:", ...trusted.unlocks.map((item) => `  ${terminalField(item)}`)] : []),
         "A change to these files needs ask /trust again.", "",
       ].join("\n"));
@@ -735,14 +738,17 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`Selected ${terminalField(name)} (${terminalField(route.label)}) for this project.\n`);
       if (process.env["ASK_MODEL"]) status.note("-- ASK_MODEL still overrides the saved selection on launch.");
     } else {
-      const current = selectedModel(await loadModelSelection(loaded));
+      const observed = await loadModelSelection(loaded, process.env, true);
+      const current = observed.modelSelectionError ? undefined : selectedModel(observed);
+      if (observed.modelSelectionError) status.note(`-- ${observed.modelSelectionError}`);
+      for (const note of observed.notes.slice(loaded.notes.length)) status.note(`-- ${note}`);
       const rows = modelChoices(loaded, current).map(({ id, label }) =>
         `  ${id === current ? "*" : " "} ${terminalField(id)}${label === id ? "" : `  ${terminalField(label)}`}`);
       process.stdout.write(["Available models (* current):", ...(rows.length ? rows : ["  No models listed. Use /model <name> to select an exact ID."]), ""].join("\n"));
     }
     return 0;
   }
-  if (!bool("check-config")) loaded = await loadModelSelection(loaded);
+  if (!bool("check-config")) loaded = await loadModelSelection(loaded, process.env, true);
   if (bool("show-config") || bool("check-config")) {
     if (bool("check-config")) resolveModel(loaded);
     process.stdout.write(`${describeSettings(loaded)}\n`);
@@ -857,6 +863,7 @@ async function main(argv: string[]): Promise<number> {
   const ttl = flag("session") !== undefined ? 0 : sessionTtlMs();
 
   if (bool("list-sessions")) {
+    if (loaded.modelSelectionError) status.note(`-- ${loaded.modelSelectionError}`);
     await printSessions(scope, sessionName, colour);
     return 0;
   }

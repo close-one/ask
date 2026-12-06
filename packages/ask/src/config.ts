@@ -548,6 +548,7 @@ export async function saveGlobalSetting(
 
 const PROVIDER_TRUST_VERSION = 1;
 interface TrustStore { version: 1; projects: Record<string, { hash: string; files: string[]; providerTrustVersion?: number }> }
+class InvalidTrustStoreError extends ConfigFileError {}
 
 /** State that can select a request destination must not depend on the working directory. */
 function routingStateDir(env: NodeJS.ProcessEnv, purpose: string): string {
@@ -564,13 +565,13 @@ export function trustFile(env: NodeJS.ProcessEnv = process.env): string {
 function unsafeTrustOwnership(info: Stats): string | null {
   if (process.platform === "win32") return null;
   const uid = process.getuid?.();
-  if (uid !== undefined && info.uid !== uid) return "owned by another user";
-  return info.mode & 0o022 ? "writable by group or other users" : null;
+  if (uid !== undefined && info.uid !== uid) return "owned by another user; use a state location you own";
+  return info.mode & 0o022 ? "writable by group or other users; remove those write permissions (chmod go-w)" : null;
 }
 
 async function checkTrustDirectory(file: string): Promise<void> {
   const info = await lstat(path.dirname(file));
-  const reason = info.isDirectory() ? unsafeTrustOwnership(info) : "state directory is not a real directory";
+  const reason = info.isDirectory() ? unsafeTrustOwnership(info) : "state directory is not a real directory; set ASK_STATE_DIR to the real, absolute directory";
   if (reason) throw new ConfigFileError(`unsafe project trust state directory: ${reason}`);
 }
 
@@ -582,20 +583,27 @@ async function readTrust(env: NodeJS.ProcessEnv, notes?: string[]): Promise<Trus
     await checkTrustDirectory(file);
     const contents = await readConfigFile(file, true, (info) => info.isFile() ? unsafeTrustOwnership(info) : "not a regular file");
     if ("refused" in contents) throw new ConfigFileError(contents.refused);
-    const parsed: unknown = JSON.parse(contents.text);
+    let parsed: unknown;
+    try { parsed = JSON.parse(contents.text); } catch { throw new InvalidTrustStoreError("invalid JSON"); }
+    if (isPlain(parsed) && typeof parsed["version"] === "number" && parsed["version"] !== 1) {
+      throw new ConfigFileError("unsupported trust store version");
+    }
     if (isPlain(parsed) && parsed["version"] === 1 && isPlain(parsed["projects"]) &&
         Object.values(parsed["projects"]).every((record) => isPlain(record) && typeof record["hash"] === "string" &&
           Array.isArray(record["files"]) && record["files"].every((item) => typeof item === "string"))) {
       return parsed as unknown as TrustStore;
     }
-    throw new ConfigFileError("invalid trust record format");
+    throw new InvalidTrustStoreError("invalid trust record format");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return empty;
-    const reason = error instanceof ConfigFileError ? error.message : error instanceof SyntaxError ? "invalid JSON"
+    const reason = error instanceof ConfigFileError ? error.message
       : code === "ELOOP" ? "symbolic links are not allowed" : `cannot read trust records${code ? ` (${code})` : ""}`;
     const message = `not reading ${file ? terminalField(file) : "project trust records"}: ${reason}`;
-    if (!notes) throw new ConfigFileError(message);
+    if (!notes) {
+      if (error instanceof InvalidTrustStoreError) throw new InvalidTrustStoreError(`${message}. Run ask /trust to rebuild it, or move it aside.`);
+      throw new ConfigFileError(`${message}${file ? ". Fix the state location or move the unsafe trust.json aside, then run ask /trust again." : ""}`);
+    }
     notes.push(message);
     return empty;
   }
@@ -613,6 +621,7 @@ export interface TrustResult {
   readonly files: readonly string[];
   /** Restricted settings those files set, which trust now allows. */
   readonly unlocks: readonly string[];
+  readonly rebuilt?: true;
 }
 
 /** Record the project's current config files as trusted. */
@@ -627,13 +636,18 @@ export async function trustProject(cwd: string, env: NodeJS.ProcessEnv = process
     const [layer] = await readDirectory(path.dirname(file), [name], notes);
     if (layer) restrict(layer.data, path.relative(root, file), unlocks);
   }
-  const store = await readTrust(env);
+  let rebuilt = false;
+  const store = await readTrust(env).catch((error: unknown): TrustStore => {
+    if (!(error instanceof InvalidTrustStoreError)) throw error;
+    rebuilt = true;
+    return { version: 1, projects: {} };
+  });
   store.projects[root] = {
     hash: await hashFiles(root, files), files: files.map((file) => path.relative(root, file)),
     providerTrustVersion: PROVIDER_TRUST_VERSION,
   };
   await writeTrust(store, env);
-  return { root, files, unlocks: unlocks.map((note) => note.replace(/ \(.*\)$/, "")) };
+  return { root, files, unlocks: unlocks.map((note) => note.replace(/ \(.*\)$/, "")), ...(rebuilt ? { rebuilt: true as const } : {}) };
 }
 
 export async function untrustProject(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
@@ -692,6 +706,9 @@ export interface LoadedSettings {
   /** Legacy destination before applying an explicit --base-url. */
   readonly legacyBaseURLBeforeFlags?: string;
   readonly projectRoot: string;
+  readonly hasGitRoot?: boolean;
+  /** Inspection can report an unusable pin without allowing a request to fall back. */
+  readonly modelSelectionError?: string;
   /** Instruction files in precedence order (lowest first), not yet read. */
   readonly instructions: readonly InstructionEntry[];
   /** Config directories, lowest precedence first (global, custom, project .ask/),
@@ -851,6 +868,13 @@ export interface ModelRoute {
   readonly retargeted?: true;
 }
 
+export function retargetedKeyHint(route: ModelRoute): string {
+  const alternative = route.provider
+    ? `To keep the key off the command line, set providers.${route.provider}.settings.baseURL and reference an exported variable in its apiKey, then omit --base-url.`
+    : "To keep the key off the command line, export OPENAI_BASE_URL alongside OPENAI_API_KEY and omit --base-url. Make sure no endpoint config overrides the URL.";
+  return `no API key: --base-url changes the destination; pass --api-key for the new URL (inherited credentials are not sent). ${alternative}`;
+}
+
 export interface ModelChoice { readonly id: string; readonly label: string; readonly name?: string }
 
 export function selectedModel(loaded: LoadedSettings): string {
@@ -893,52 +917,68 @@ const isModelSelection = (value: unknown): value is string => typeof value === "
 
 export function selectModel(loaded: LoadedSettings, model: string): LoadedSettings {
   if (!isModelSelection(model)) throw new ConfigFileError("/model expects a single model ID");
-  return { ...loaded, settings: { ...loaded.settings, model }, sources: new Map(loaded.sources).set("model", MODEL_COMMAND) };
+  const { modelSelectionError: _error, ...config } = loaded;
+  return { ...config, settings: { ...loaded.settings, model }, sources: new Map(loaded.sources).set("model", MODEL_COMMAND) };
 }
 
-function modelSelectionFile(loaded: LoadedSettings, env: NodeJS.ProcessEnv): string {
-  const scope = createHash("sha256").update(loaded.projectRoot).digest("hex");
-  return path.join(routingStateDir(env, "use a saved model selection"), "model-selections", `${scope}.json`);
+function modelSelectionFile(root: string, dir: string): string {
+  const scope = createHash("sha256").update(root).digest("hex");
+  return path.join(dir, "model-selections", `${scope}.json`);
 }
 
 /** A saved project selection sits below explicit launch overrides and above config. */
-export async function loadModelSelection(loaded: LoadedSettings, env = process.env): Promise<LoadedSettings> {
+export async function loadModelSelection(loaded: LoadedSettings, env = process.env, inspect = false): Promise<LoadedSettings> {
   const source = loaded.sources.get("model");
   if (source === "flag" || source === "env ASK_MODEL") return loaded;
-  const filename = modelSelectionFile(loaded, env);
-  const invalid = (reason: string) => new ConfigFileError(
-    `saved model selection in ${terminalField(filename)}: ${reason}. Refusing to fall back to another model. ` +
-    "Use --model or ASK_MODEL for this run, or run ask /model <name> to replace the saved selection.",
-  );
-  let file: Awaited<ReturnType<typeof readConfigFile>>;
-  try {
-    file = await readConfigFile(filename, true);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return loaded;
-    throw invalid(code === "ELOOP" ? "symbolic links are not allowed" : `cannot read the saved file${code ? ` (${code})` : ""}`);
+  let dir: string;
+  try { dir = routingStateDir(env, "use a saved model selection"); } catch (error) {
+    if (!(error instanceof ConfigFileError)) throw error;
+    return { ...loaded, notes: [...loaded.notes, `not reading saved model selections: ${error.message}; using configured model selection`] };
   }
-  if ("refused" in file) throw invalid(file.refused);
+  let root = loaded.projectRoot;
+  let filename: string;
+  const invalid = (reason: string): LoadedSettings => {
+    const message =
+      `saved model selection in ${terminalField(filename)}: ${reason}. Refusing to fall back to another model. ` +
+      "Use --model or ASK_MODEL for this run, or run ask /model <name> to replace the saved selection.";
+    if (inspect) return { ...loaded, modelSelectionError: message };
+    throw new ConfigFileError(message);
+  };
+  let file: Awaited<ReturnType<typeof readConfigFile>>;
+  for (;;) {
+    filename = modelSelectionFile(root, dir);
+    try { file = await readConfigFile(filename, true); break; } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") return invalid(code === "ELOOP" ? "symbolic links are not allowed" : `cannot read the saved file${code ? ` (${code})` : ""}`);
+      const parent = path.dirname(root);
+      if (loaded.hasGitRoot || parent === root) return loaded;
+      root = parent;
+    }
+  }
+  if ("refused" in file) return invalid(file.refused);
   let value: unknown;
-  try { value = JSON.parse(file.text); } catch { throw invalid("invalid JSON"); }
+  try { value = JSON.parse(file.text); } catch { return invalid("invalid JSON"); }
   if (!isPlain(value) || !isModelSelection(value["model"]) ||
       (value["provider"] !== null && (typeof value["provider"] !== "string" || value["provider"] !== providerPrefix(value["model"])))) {
-    throw invalid("invalid model or provider record");
+    return invalid("invalid model or provider record");
   }
   const current = configuredProvider(loaded, value["model"]) ?? null;
   // Don't reroute a saved ID if a provider is added or removed.
   if (value["provider"] !== current) {
     const model = terminalField(value["model"]);
-    throw invalid(value["provider"] === null
+    return invalid(value["provider"] === null
       ? `${model} was saved for the legacy endpoint but now selects provider ${terminalField(current!)}`
       : `${model} refers to provider ${terminalField(value["provider"])}, which is no longer configured`);
   }
-  return selectModel(loaded, value["model"]);
+  const selection = selectModel(loaded, value["model"]);
+  return root === loaded.projectRoot ? selection : {
+    ...selection, notes: [...selection.notes, `using saved model selection from ${terminalField(root)} (no Git root detected)`],
+  };
 }
 
 export async function saveModelSelection(loaded: LoadedSettings, env = process.env): Promise<void> {
   const model = selectedModel(loaded);
-  const file = modelSelectionFile(loaded, env);
+  const file = modelSelectionFile(loaded.projectRoot, routingStateDir(env, "save a model selection"));
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
@@ -949,6 +989,7 @@ export async function saveModelSelection(loaded: LoadedSettings, env = process.e
 
 /** Resolve the wire model ID and its endpoint together, without borrowing legacy credentials. */
 export function resolveModel(loaded: LoadedSettings): ModelRoute {
+  if (loaded.modelSelectionError) throw new ConfigFileError(loaded.modelSelectionError);
   const { settings, sources } = loaded;
   const selection = selectedModel(loaded);
   const id = configuredProvider(loaded, selection);
@@ -1082,7 +1123,8 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
     }
   }
 
-  const root = await realpath(await projectRoot(cwd)).catch(() => path.resolve(cwd));
+  const git = await gitRoot(cwd);
+  const root = await realpath(git ?? cwd).catch(() => path.resolve(cwd));
   const files = await projectFiles(root, names);
   let trusted = false;
   let providersTrusted = false;
@@ -1168,7 +1210,7 @@ export async function loadSettings(options: LoadOptions = {}): Promise<LoadedSet
       cli: (merged["cli"] ?? {}) as Settings["cli"],
       tui: (merged["tui"] ?? {}) as Settings["tui"],
     } as Settings,
-    sources, layers, notes, projectRoot: root, instructions, directories,
+    sources, layers, notes, projectRoot: root, hasGitRoot: git !== null, instructions, directories,
     ...(legacyBaseURLBeforeFlags === undefined ? {} : { legacyBaseURLBeforeFlags }),
   };
 }
@@ -1198,5 +1240,6 @@ export function describeSettings(loaded: LoadedSettings): string {
     }
   }
   if (loaded.notes.length) lines.push("", "Notes:", ...loaded.notes.map((note) => `  ${note}`));
+  if (loaded.modelSelectionError) lines.push("", `Model selection unavailable: ${loaded.modelSelectionError}`);
   return lines.join("\n");
 }

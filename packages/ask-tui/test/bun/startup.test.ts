@@ -31,6 +31,7 @@ test("TUI startup honors the saved CLI model and rejects a provider rename", asy
   assert.match((await tui("--show-config")).stdout, /model = "local\/qwen"\s+\(\/model selection\)/);
   await writeConfig("renamed");
   await assert.rejects(tui(), { stderr: /local\/qwen.*no longer configured.*Refusing to fall back/ });
+  assert.match((await tui("--show-config")).stdout, /Model selection unavailable:.*local\/qwen.*no longer configured/);
   assert.match((await tui("--show-config", "--model", "renamed/qwen")).stdout, /model = "renamed\/qwen"\s+\(flag\)/);
 });
 

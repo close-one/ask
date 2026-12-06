@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createClient, endpointPermission, isLoopbackEndpoint } from "@codehaus-au/ask/internal/chat";
-import { describeSettings, flagLayer, globalConfigDir, loadModelSelection, loadSettings, modelChoices, resolveModel, saveGlobalSetting, selectedModel, selectModel, type ModelRoute } from "@codehaus-au/ask/internal/config";
+import { describeSettings, flagLayer, globalConfigDir, loadModelSelection, loadSettings, modelChoices, resolveModel, retargetedKeyHint, saveGlobalSetting, selectedModel, selectModel, type ModelRoute } from "@codehaus-au/ask/internal/config";
 import { legacyEnvNotice } from "@codehaus-au/ask/internal/env";
 import { loadInstructions, renderInstructions } from "@codehaus-au/ask/internal/instructions";
 import { mentionCandidates } from "@codehaus-au/ask/internal/refs";
@@ -101,7 +101,7 @@ async function main() {
       ["--no-mouse", values["no-mouse"] ? "false" : undefined, ["tui", "mouse"]],
     ]),
   });
-  const loaded = values["check-config"] ? configured : await loadModelSelection(configured);
+  const loaded = values["check-config"] ? configured : await loadModelSelection(configured, process.env, values["show-config"] === true);
   if (values["show-config"] || values["check-config"]) {
     if (values["check-config"]) resolveModel(loaded);
     process.stdout.write(`${describeSettings(loaded)}\n`);
@@ -129,13 +129,14 @@ async function main() {
   }
   const lifetime = new AbortController();
   const permitsEndpoint = endpointPermission(route.endpoint.url, values["allow-insecure-http"] === true);
-  const connect = async ({ endpoint, apiKeySetting, retargeted }: ModelRoute) => {
+  const connect = async (target: ModelRoute) => {
+    const { endpoint, apiKeySetting, retargeted } = target;
     const { apiKey, url: baseURL, organization, project } = endpoint;
     if (!permitsEndpoint(baseURL)) {
       throw new Error("Refusing unencrypted remote HTTP; use HTTPS or launch with this model and --allow-insecure-http to authorize its startup URL.");
     }
     if (!apiKey && !isLoopbackEndpoint(baseURL)) {
-      if (retargeted) throw new Error("no API key: --base-url changes the destination; pass --api-key for the new URL (inherited credentials are not sent).");
+      if (retargeted) throw new Error(retargetedKeyHint(target));
       // .env files that earlier versions read: the working directory and install location.
       const here = path.dirname(fileURLToPath(import.meta.url));
       const legacy = await legacyEnvNotice([path.join(cwd, ".env"), path.resolve(here, "..", "..", ".env"), path.resolve(here, "..", ".env")]);

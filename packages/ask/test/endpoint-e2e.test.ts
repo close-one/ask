@@ -137,6 +137,15 @@ test("a stale saved selection cannot send requests or history to the legacy endp
   assert.equal(legacy.requests.length, 0);
   assert.equal(local.requests.length, 0);
 
+  const shown = await runCli(["--show-config"], cwd, env);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, /Model selection unavailable:.*local\/qwen/);
+  const listed = await runCli(["/model"], cwd, env);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.match(listed.stderr, /local\/qwen.*no longer configured/);
+  assert.doesNotMatch(listed.stdout, /^\s*\*\s+/m);
+  assert.equal((await runCli(["/sessions"], cwd, env)).code, 0);
+
   const flag = await runCli(["--model", "renamed/qwen", "--dry-run", "preview"], cwd, env);
   const exported = await runCli(["--dry-run", "preview"], cwd, { ...env, ASK_MODEL: "renamed/qwen" });
   for (const result of [flag, exported]) {
@@ -148,6 +157,19 @@ test("a stale saved selection cannot send requests or history to the legacy endp
   assert.equal(repaired.code, 0, repaired.stderr);
   assert.equal(local.requests.length, 1);
   assert.equal(legacy.requests.length, 0);
+});
+
+test("relative session state does not stop ordinary requests or supply a model pin", async (t) => {
+  const local = await endpoint(t);
+  const { cwd, env } = await workspace(t, "");
+  await userConfig(t, env, { model: "local/default", providers: { local: { settings: { baseURL: local.url } } } });
+  assert.equal((await runCli(["/model", "local/pinned"], cwd, env)).code, 0);
+  const relative = { ...env, ASK_STATE_DIR: "state" };
+  const result = await runCli(["--quiet", "--no-session", "hello"], cwd, relative);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stderr, /not reading saved model selections: ASK_STATE_DIR must be absolute/);
+  assert.equal(JSON.parse(local.requests[0]!.body).model, "default");
+  assert.equal((await runCli(["/model", "local/pinned"], cwd, relative)).code, 2);
 });
 
 test("--base-url does not forward the key of a saved provider selection", async (t) => {
@@ -337,6 +359,7 @@ for (const mode of MODES) {
         const noKey = await runCli([...args, "--allow-insecure-http"], cwd, env);
         assert.equal(noKey.code, 2, noKey.stderr);
         assert.match(noKey.stderr, /--base-url changes the destination; pass --api-key/);
+        assert.match(noKey.stderr, /export OPENAI_BASE_URL alongside OPENAI_API_KEY and omit --base-url/);
         assert.equal(chosen.requests.length, beforeRequests);
       }
       const allowed = await runCli([...args, "--allow-insecure-http", ...(source === "flag" ? ["--api-key", "private-http-key"] : [])], cwd, env);

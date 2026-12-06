@@ -159,14 +159,21 @@ named OpenAI-compatible provider. For example:
   the previous URL's key. `baseUrl` is accepted as an alias for `baseURL`.
   `--base-url` and `--api-key` explicitly override the selected connection.
   Changing the URL with `--base-url` drops inherited credentials. Pass
-  `--api-key` for the new URL if it isn't a loopback endpoint.
+  `--api-key` for a new non-loopback URL, or keep the key off the command line:
+  for the legacy endpoint, set both `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the
+  environment and omit `--base-url`. For a named provider, set `settings.baseURL`
+  and reference an exported variable in `settings.apiKey`.
 
 `ask /model` lists locally known models (no provider discovery). `ask /model
 <name>` saves a selection for this project without making a request. The saved
 selection overrides the config default in both `ask` and `ask-tui`, but `--model`
-and `ASK_MODEL` still win. An invalid, unreadable, or rerouted saved selection
-stops startup rather than falling back; use an explicit override for one run or
-`ask /model <name>` to replace it. In `ask-tui`, `/model` opens a searchable picker
+and `ASK_MODEL` still win. When Git root detection is unavailable, the nearest
+saved selection at or above the current directory is used without loading any
+parent config. An invalid, unreadable, or rerouted selection blocks requests,
+not inspection (`--show-config`, `/model`, or `/sessions`). Use an explicit
+override for one run or `ask /model <name>` to replace it. Relative state paths
+can still be used for session data, but Ask warns and ignores them for saved
+selections. In `ask-tui`, `/model` opens a searchable picker
 and `/model <name>` switches directly, keeping the conversation and changing the
 model for this run only.
 
@@ -244,7 +251,10 @@ added still cover legacy settings, but require `ask /trust` again to configure
 or switch providers. Keep `trust.json` in a user-owned state directory outside
 untrusted checkouts. `ASK_STATE_DIR` and `XDG_STATE_HOME` must be absolute for
 project trust, and on POSIX neither the file nor its state directory may be
-group- or world-writable.
+group- or world-writable (`chmod go-w` removes those permissions). If the state
+directory is a symlink, set `ASK_STATE_DIR` to its real absolute path. `ask /trust`
+can rebuild a corrupt store at a safe location, but other projects must be
+trusted again. Unsafe files must be fixed or moved aside first.
 
 **Safety checks.** A config file that every user can write, or that another
 user owns, is not read, and that is always reported. Wrong types are errors that

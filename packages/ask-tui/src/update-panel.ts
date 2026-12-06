@@ -128,6 +128,7 @@ export function createUpdatePanel(renderer: CliRenderer, id: string, block: Upda
   }
   return {
     node: panel, sync,
+    get marker() { return outcome ?? (state ? "pending" : undefined); },
     reject() { outcome = "rejected"; sync(undefined); },
     apply() { outcome = "applied"; sync(undefined); },
   };

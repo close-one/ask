@@ -32,9 +32,10 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
     content: `ask  /  ${terminalField(model)}  ·  chat, not an agent`, fg: "#82cfff", flexShrink: 0,
   }));
   const transcript = new ScrollBoxRenderable(renderer, {
+    id: "chat-transcript",
     flexGrow: 1, minHeight: 1, scrollY: true, scrollX: false,
     stickyScroll: true, stickyStart: "bottom", contentOptions: { flexDirection: "column", gap: 1 },
-    verticalScrollbarOptions: { paddingLeft: 2 }, // Reserve the gap only while the scrollbar is visible.
+    verticalScrollbarOptions: { width: 3, paddingLeft: 1 }, // One native hit target for both gutters and the thumb.
   });
   main.add(transcript);
   const status = new TextRenderable(renderer, { content: "Ready · /help for commands", fg: "#9baac1", height: 1, flexShrink: 0, wrapMode: "none" });

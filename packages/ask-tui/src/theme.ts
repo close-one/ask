@@ -1,10 +1,22 @@
 import {
-  BoxRenderable, TextRenderable, TextareaRenderable, ScrollBoxRenderable, StyledText, parseColor,
-  type Renderable, type RGBA, type TextChunk,
+  BoxRenderable, TextRenderable, TextareaRenderable, ScrollBoxRenderable, StyledText, RGBA, parseColor,
+  type Renderable, type TextChunk,
 } from "@opentui/core";
 import { ASK_PALETTE, themePalette, type ThemeMode, type ThemePalette, type ThemeRole } from "./themes.ts";
 
 const roles = new Map(Object.entries(ASK_PALETTE).map(([role, color]) => [color.toLowerCase(), role as ThemeRole]));
+
+export function mixColor(from: RGBA, to: RGBA, amount: number): RGBA {
+  const [r, g, b, a] = from.toInts();
+  const [tr, tg, tb, ta] = to.toInts();
+  const mix = (start: number, end: number) => Math.round(start + (end - start) * amount);
+  return RGBA.fromInts(mix(r, tr), mix(g, tg), mix(b, tb), mix(a, ta));
+}
+
+function transcriptThumbColor(palette: ThemePalette): RGBA {
+  return mixColor(parseColor(palette.panel), parseColor(palette.muted), 0.5);
+}
+
 function hex(color: RGBA | undefined): string | undefined {
   if (!color) return undefined;
   const [r, g, b, a] = color.toInts();
@@ -105,7 +117,10 @@ export class TuiTheme {
       }
       if (node instanceof ScrollBoxRenderable) {
         for (const bar of [node.verticalScrollBar, node.horizontalScrollBar]) {
-          bar.trackOptions = { foregroundColor: this.palette.border, backgroundColor: this.palette.background };
+          const marked = node.id === "chat-transcript" && bar === node.verticalScrollBar;
+          bar.trackOptions = marked
+            ? { foregroundColor: transcriptThumbColor(this.palette), backgroundColor: this.palette.panel }
+            : { foregroundColor: this.palette.border, backgroundColor: this.palette.background };
         }
       }
       this.specialVersion.set(node, this.version);

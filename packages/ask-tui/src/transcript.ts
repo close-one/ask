@@ -1,14 +1,17 @@
 import {
   BoxRenderable, MarkdownRenderable, SyntaxStyle, TextRenderable, StyledText,
-  bold, fg, italic, parseColor, strikethrough, type CliRenderer, type ScrollBoxRenderable, type TextChunk,
+  bold, fg, italic, parseColor, strikethrough, type CliRenderer, type OptimizedBuffer, type ScrollBoxRenderable, type TextChunk,
 } from "@opentui/core";
 import type { Token } from "marked";
 import { sanitizeForTerminal, terminalField } from "@codehaus-au/ask/internal/terminal";
 import type { UpdateView } from "@codehaus-au/ask/internal/config";
-import type { TuiTheme } from "./theme.ts";
+import { mixColor, type TuiTheme } from "./theme.ts";
 import { parseUpdateRegions, type UpdateRegion, type UpdateSummary } from "./updates.ts";
 import { createUpdatePanel, type UpdateAction, type UpdateReview } from "./update-panel.ts";
 import { COMPOSER_PADDING } from "./layout.ts";
+
+const markerPriority = { rejected: 1, applied: 2, pending: 3 } as const;
+type EditMarker = keyof typeof markerPriority;
 
 /** Native inline markup, without a Tree-sitter worker/download. */
 function inlineChunks(tokens: readonly Token[]): TextChunk[] {
@@ -27,11 +30,12 @@ function inlineChunks(tokens: readonly Token[]): TextChunk[] {
   });
 }
 
-export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRenderable, theme: TuiTheme, updateView: UpdateView = "diff") {
+export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRenderable, picker: BoxRenderable, theme: TuiTheme, updateView: UpdateView = "diff") {
   let serial = 0;
   const userMessages: BoxRenderable[] = [];
   const markdownText = new Set<TextRenderable>();
   const caps: { text: TextRenderable; glyph: string }[] = [];
+  const allUpdatePanels: ReturnType<typeof createUpdatePanel>[] = [];
   const updatePanels = new Map<string, ReturnType<typeof createUpdatePanel>[]>();
   const reviews = new Map<string, UpdateReview>();
   const style = SyntaxStyle.fromStyles({
@@ -41,25 +45,70 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     "markup.raw": { fg: theme.palette.code },
   }, renderer.nativeScene);
 
-  transcript.renderAfter = (buffer) => {
+  // Paint the outer columns as gutters, leaving the center thumb and native hit target intact.
+  function paintMarkers(buffer: OptimizedBuffer) {
     const bar = transcript.verticalScrollBar;
-    if (!userMessages.length || !bar.visible || bar.height < 1 || bar.width < 2) return;
+    if (!bar.visible || bar.height < 1 || bar.width < 4) return;
     const height = bar.height;
     const contentY = transcript.content.y; // Includes the scroll offset, just like message.screenY.
     const scrollHeight = transcript.scrollHeight;
     if (scrollHeight < 1) return;
-    const x = bar.x + bar.width - 2; // The last padding column keeps the thumb unobscured.
+    const right = bar.x + bar.width - 1;
+    const left = bar.x + 1;
     const y = bar.y;
-    const color = parseColor(theme.palette.accent);
-    const rows = new Set<number>();
+    const background = parseColor(theme.palette.background);
+    const trackBackground = parseColor(theme.palette.panel);
+    // Measure both block boundaries on the track, keeping even very small blocks visible.
+    const scale = (offset: number) => Math.round(offset * height / scrollHeight);
+    const range = (node: BoxRenderable) => {
+      const offset = node.screenY - contentY;
+      const start = Math.max(0, Math.min(height - 1, scale(offset)));
+      return { start, end: Math.max(start + 1, Math.min(height, scale(offset + node.height))) };
+    };
+    const prompts = new Set<number>();
+    const edits = new Map<number, { marker: EditMarker }>();
     for (const message of userMessages) {
-      const offset = message.screenY - contentY;
-      const row = Math.min(height - 1, Math.max(0, Math.floor(offset * height / scrollHeight)));
-      if (rows.has(row)) continue;
-      rows.add(row);
-      buffer.drawText("▪", x, y + row, color);
+      const { start, end } = range(message);
+      for (let row = start; row < end; row++) prompts.add(row);
     }
-  };
+    for (const panel of allUpdatePanels) {
+      const marker = panel.marker;
+      if (!marker) continue;
+      const { start, end } = range(panel.node);
+      const span = { marker } as const;
+      for (let row = start; row < end; row++) {
+        const current = edits.get(row);
+        if (!current || markerPriority[marker] > markerPriority[current.marker]) edits.set(row, span);
+      }
+    }
+    const markers = {
+      prompt: mixColor(trackBackground, parseColor(theme.palette.accent), 0.65),
+      pending: parseColor(theme.palette.warning),
+      applied: mixColor(background, parseColor(theme.palette.code), 0.65),
+      rejected: mixColor(background, parseColor(theme.palette.muted), 0.45),
+    };
+    // The composer popup can overlap the scrollbar; leave those cells untouched.
+    const popupTop = picker.visible ? picker.y : 0;
+    const popupBottom = picker.visible ? popupTop + picker.height : 0;
+    for (let row = 0; row < height; row++) {
+      const screenRow = y + row;
+      if (screenRow >= popupTop && screenRow < popupBottom) continue;
+      const edit = edits.get(row);
+      const prompt = prompts.has(row);
+      buffer.setCell(left, screenRow, prompt ? "▐" : " ", prompt ? markers.prompt : background, background);
+      if (edit) {
+        const fromAbove = edits.get(row - 1) === edit;
+        const toBelow = edits.get(row + 1) === edit;
+        const [top, middle, bottom, single] = edit.marker === "pending" ? ["┓", "┃", "┛", "╸"]
+          : ["┐", edit.marker === "rejected" ? "┊" : "│", "┘", "╴"];
+        const glyph = fromAbove ? (toBelow ? middle : bottom) : (toBelow ? top : single);
+        buffer.setCell(right, screenRow, glyph, markers[edit.marker], background);
+      } else {
+        buffer.setCell(right, screenRow, " ", background, background);
+      }
+    }
+  }
+  renderer.addPostProcessFn(paintMarkers);
 
   function addText(content: string, color = "#9baac1") {
     transcript.add(new TextRenderable(renderer, {
@@ -130,6 +179,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
       const panels = updatePanels.get(region.block.path) ?? [];
       panels.push(panel); updatePanels.set(region.block.path, panels);
       transcript.add(panel.node);
+      allUpdatePanels.push(panel);
       start = region.endLine;
     }
     const prose = lines.slice(start).join("\n");
@@ -172,6 +222,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
 
   function clear() {
     updatePanels.clear(); reviews.clear();
+    allUpdatePanels.length = 0;
     renderer.clearSelection();
     for (const child of [...transcript.getChildren()]) {
       transcript.remove(child);
@@ -213,6 +264,6 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
       style.registerStyle("markup.raw", { fg: theme.palette.code });
     },
     resize() { for (const { text, glyph } of caps) text.content = glyph.repeat(renderer.width); },
-    dispose() { markdownText.clear(); caps.length = 0; userMessages.length = 0; updatePanels.clear(); reviews.clear(); style.destroy(); },
+    dispose() { renderer.removePostProcessFn(paintMarkers); markdownText.clear(); caps.length = 0; userMessages.length = 0; allUpdatePanels.length = 0; updatePanels.clear(); reviews.clear(); style.destroy(); },
   };
 }

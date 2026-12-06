@@ -120,9 +120,12 @@ sidebar divider retain their own mouse behavior; clicks inside the editor
 still position its cursor normally.
 
 User messages have a contrasting background and left border; replies appear
-without separate `You`/`Assistant` label lines. When the transcript scrolls,
-small markers beside the scrollbar show where user messages begin in the full
-history, including messages outside the current view.
+without separate `You`/`Assistant` label lines. The transcript scrollbar has thin
+markers along both edges, on the transcript background. Prompt markers meet the
+left edge of the track. Pending edits use a heavy yellow frame, applied edits
+use a thin solid green frame, and rejected edits use a thin dashed grey frame.
+Markers are proportional to each block's rendered height,
+including offscreen blocks. You can click or drag the track or either marker gutter.
 
 ### Command and context popups
 

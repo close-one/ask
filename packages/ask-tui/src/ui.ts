@@ -43,7 +43,7 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
     onComposerResize: () => completion?.refresh(),
   });
   const { root, input, status, picker, transcript } = layout;
-  const view = createTranscript(renderer, transcript, theme, options.updateView);
+  const view = createTranscript(renderer, transcript, picker, theme, options.updateView);
   const clipboard = createClipboardController(renderer, input, status, options.createClipboard);
   function paintTheme() { theme.paint(root); view.paintTheme(); }
   root.renderBefore = paintTheme;

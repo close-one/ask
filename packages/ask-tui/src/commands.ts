@@ -78,13 +78,15 @@ export async function dispatchCommand(text: string, chat: TuiChat, actions: {
     await chat.detach(text.slice(8).replace(/^(["'])(.*)\1$/, "$2")); actions.addText("Reference/file removed from future file context.");
   } else if (/^\/review(?:\s|$)/.test(text)) actions.review(commandPaths(text.slice(7)));
   else if (/^\/reject(?:\s|$)/.test(text)) {
-    const rejected = await chat.rejectAndSave(commandPaths(text.slice(7)));
+    const { paths: rejected, saveError } = await chat.rejectAndSave(commandPaths(text.slice(7)));
     actions.rejected(rejected);
     actions.addText(`Rejected ${JSON.stringify(rejected)}; nothing written.${chat.pendingCount ? ` ${chat.pendingCount} file(s) still pending.` : ""}`);
+    if (saveError) actions.addText(saveError, "#fda4af");
   } else if (/^\/apply(?:\s|$)/.test(text)) {
-    const applied = await chat.apply(commandPaths(text.slice(6)));
+    const { paths: applied, saveError } = await chat.apply(commandPaths(text.slice(6)));
     actions.applied(applied);
     actions.addText(`Applied updates to ${JSON.stringify(applied)}. Review with git diff.${chat.pendingCount ? ` ${chat.pendingCount} file(s) still pending.` : ""}`, "#a7f3d0");
+    if (saveError) actions.addText(saveError, "#fda4af");
   }
   else if (text.startsWith("/")) throw new Error("Unknown command. Use /help.");
   else return "prompt";

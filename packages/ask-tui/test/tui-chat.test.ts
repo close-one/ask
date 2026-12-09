@@ -583,12 +583,12 @@ test("review, apply and reject work per file; unreviewed files cannot be applied
     await assert.rejects(chat.apply(), /Not yet reviewed: "b.ts", "c.ts"/);
     await assert.rejects(chat.apply(["b.ts"]), /Not yet reviewed: "b.ts"/);
     assert.throws(() => chat.review(["missing.ts"]), /No pending edit for "missing.ts"/);
-    assert.deepEqual(await chat.apply(["@a.ts"]), ["a.ts"]);
+    assert.deepEqual(await chat.apply(["@a.ts"]), { paths: ["a.ts"] });
     assert.equal(chat.pendingCount, 2);
     assert.deepEqual(chat.reject(["./c.ts"]), ["c.ts"]);
     assert.equal(chat.pendingCount, 1);
     chat.review();
-    assert.deepEqual(await chat.apply(), ["b.ts"]);
+    assert.deepEqual(await chat.apply(), { paths: ["b.ts"] });
     assert.equal(chat.pendingCount, 0);
     assert.deepEqual(await Promise.all(["a.ts", "b.ts", "c.ts"].map((name) => readFile(path.join(cwd, name), "utf8"))), ["A\n", "B\n", "old\n"]);
     assert.equal(requests.length, 1, "review and approval are local");

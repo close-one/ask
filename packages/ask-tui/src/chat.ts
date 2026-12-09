@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { askOnce, buildRequest, DEFAULT_MODEL, type ChatClient, type HistoryMessage, type TokenField } from "@codehaus-au/ask/internal/chat";
 import { collectContext, type ContextResult, type LimitOverrides } from "@codehaus-au/ask/internal/context";
-import { applyUpdates, captureEditableFiles, parseUpdates, prepareUpdates, sensitivePathReason, UPDATE_SYSTEM, updateDiff, updateSummary, type ProposedUpdate, type UpdateSummary } from "./updates.ts";
+import { applyUpdates, captureEditableFiles, parseUpdates, prepareUpdates, sensitivePathReason, UPDATE_SYSTEM, updateDecision, updateDiff, updateSummary, type ProposedUpdate, type UpdateSummary } from "./updates.ts";
 import { discoverSkills, filterSkills, loadSkill, renderSkills, resolveSkill, skillSearchPaths, type LoadedSkill, type SkillSummary } from "@codehaus-au/ask/internal/skills";
 import { terminalField } from "@codehaus-au/ask/internal/terminal";
 import { hasGlobMagic, resolveRef, type Resolution } from "@codehaus-au/ask/internal/refs";
@@ -16,6 +16,11 @@ import {
 } from "@codehaus-au/ask/internal/session";
 import { chatRefs } from "./mentions.ts";
 export { chatRefs } from "./mentions.ts";
+
+interface EditResult {
+  readonly paths: readonly string[];
+  readonly saveError?: string;
+}
 
 function containsPath(parent: string, file: string): boolean {
   const relative = path.relative(parent, file);
@@ -438,7 +443,7 @@ export class TuiChat {
 
   /** Write reviewed proposals only: no commands, hooks, formatting, tests or model follow-up.
    * All when none are named; others stay pending. */
-  async apply(paths: readonly string[] = []): Promise<string[]> {
+  async apply(paths: readonly string[] = []): Promise<EditResult> {
     if (this.busy) throw new Error("A request or write is already in progress.");
     const selected = this.selectPending(paths);
     const unreviewed = selected.filter((update) => !this.reviewed.has(update.path));
@@ -458,10 +463,8 @@ export class TuiChat {
         catch (saveError) { throw new Error(`${String(error)}. Thread outcome not saved: ${String(saveError)}`); }
         throw error;
       }
-      this.recordDecision(`Local edit decision: approved and applied updates to ${JSON.stringify(applied)}.`);
-      try { await this.persist(); }
-      catch (error) { throw new Error(`Files written: ${JSON.stringify(applied)}. Thread outcome not saved: ${String(error)}`); }
-      return applied;
+      this.recordDecision(updateDecision("applied", applied));
+      return await this.saveEditResult(applied, this.persist());
     } finally { this.busy = false; }
   }
 
@@ -478,14 +481,21 @@ export class TuiChat {
     this.pending = this.pending.filter((update) => !selected.includes(update));
     for (const update of selected) this.reviewed.delete(update.path);
     const rejected = selected.map((update) => update.path);
-    this.recordDecision(`Local edit decision: rejected proposals for ${JSON.stringify(rejected)}; those files were not written.`);
+    this.recordDecision(updateDecision("rejected", rejected));
     return rejected;
   }
 
-  async rejectAndSave(paths: readonly string[]): Promise<string[]> {
+  async rejectAndSave(paths: readonly string[]): Promise<EditResult> {
     const rejected = this.reject(paths);
-    await this.persistSelection();
-    return rejected;
+    return this.saveEditResult(rejected, this.persistSelection());
+  }
+
+  private async saveEditResult(paths: readonly string[], save: Promise<void>): Promise<EditResult> {
+    try { await save; }
+    catch (error) {
+      return { paths, saveError: `Thread outcome not saved: ${String(error)}. Use /switch with an unused name to keep it.` };
+    }
+    return { paths };
   }
 
   /** Explicit local attachment selection, with no model request or file writes. */

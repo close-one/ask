@@ -89,13 +89,15 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
       if (action === "review") view.review(chat.reviewDetails([path]), true);
       else if (action === "cancel") chat.cancelReview([path]);
       else if (action === "reject") {
-        const rejected = await chat.rejectAndSave([path]);
-        view.rejected(rejected);
+        const { paths: rejected, saveError } = await chat.rejectAndSave([path]);
+        if (state.alive) view.rejected(rejected);
         addText(`Rejected ${JSON.stringify(rejected)}; nothing written.`);
+        if (saveError) addText(saveError, "#fda4af");
       } else {
-        const applied = await chat.apply([path]);
+        const { paths: applied, saveError } = await chat.apply([path]);
         if (state.alive) view.applied(applied);
         addText(`Applied updates to ${JSON.stringify(applied)}. Review with git diff.`, "#a7f3d0");
+        if (saveError) addText(saveError, "#fda4af");
       }
       if (state.alive) readyStatus();
     } catch (error) {
@@ -129,7 +131,8 @@ export function mountChatUI(renderer: CliRenderer, chat: TuiChat, model: string,
           if (!state.alive) return;
           for (const turn of chat.savedTurns) {
             if (!turn.summary) view.addUserMessage(turn.prompt ?? turn.question);
-            view.addText(`${turn.summary ? "Summary: " : ""}${turn.answer}`);
+            if (turn.summary) view.addText(`Summary: ${turn.answer}`);
+            else view.addSavedAnswer(turn.answer, turn.decisions);
             for (const note of turn.decisions ?? []) view.addText(note);
           }
         },

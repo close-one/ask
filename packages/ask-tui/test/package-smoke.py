@@ -120,7 +120,10 @@ def main():
             assert json.loads(saved.read_text())["theme"] == "project-only"
             # Trailing question text keeps the @ picker closed when Enter submits.
             os.write(master, b"Update @sample.ts please\r")
-            wait_for(lambda: b"/review to inspect" in output, "completion and proposal summary")
+            # The status replaces the spinner via cursor-positioned fragments;
+            # the newly appended transcript line is painted together.
+            wait_for(lambda: b"Proposed edits to 1 file(s); nothing has been written:" in output,
+                     "completion and proposal summary")
             assert target.read_text() == "const x = 1;\n", "proposal wrote without approval"
             os.write(master, b"/review\r")
             # The proposal preview already contains the diff. Wait for the

@@ -30,6 +30,7 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   body.add(main);
   main.add(new TextRenderable(renderer, {
     content: `ask  /  ${terminalField(model)}  ·  chat, not an agent`, fg: "#82cfff", flexShrink: 0,
+    height: 1, wrapMode: "none", overflow: "hidden",
   }));
   const transcript = new ScrollBoxRenderable(renderer, {
     id: "chat-transcript",
@@ -95,13 +96,16 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
   const footerRight = new TextRenderable(renderer, { content: "Tokens: —", fg: "#82cfff", height: 1, flexShrink: 0, wrapMode: "none" });
   footer.add(footerLeft); footer.add(footerRight); composerFooter.add(footer);
   let inputRows = 1;
+  let reservedPopupRows = 0;
   function resizeInput() {
     // The area's size callback already has its new width, before the editor viewport catches up.
     const width = inputArea.width - 2 * COMPOSER_PADDING - COMPOSER_BORDER_COLUMNS;
     if (width < 1) return false;
     const limit = Math.max(1, Math.min(MAX_COMPOSER_INPUT_ROWS, Math.floor(renderer.height * 2 / 3)));
-    const lines = input.editorView.measureForDimensions(width, limit)?.lineCount ?? 1;
-    const rows = Math.max(1, Math.min(limit, renderer.height - MIN_NON_INPUT_ROWS, lines));
+    const lines = input.plainText ? (input.editorView.measureForDimensions(width, limit)?.lineCount ?? 1) : 1;
+    // A popup sits above the composer; allow for both caps, the footer and bottom padding.
+    const rows = Math.max(1, Math.min(limit, renderer.height - MIN_NON_INPUT_ROWS,
+      renderer.height - reservedPopupRows - 4, lines));
     if (rows === inputRows) return false;
     inputRows = rows;
     input.height = rows;
@@ -223,6 +227,11 @@ export function createChatLayout(renderer: CliRenderer, model: string, cwd: stri
     root, transcript, status, composer, input, picker, pickerMetadata, pickerRows, pickerHint,
     sidebar, sidebarDivider, footerLeft, footerRight, refreshSummary,
     get composerRows() { return inputRows + 2; },
+    reservePopupRows(rows: number) {
+      if (reservedPopupRows === rows) return;
+      reservedPopupRows = rows;
+      resizeInput();
+    },
     resize() {
       sidebarDrag = null; dividerHovered = false; updateDividerAppearance();
       topCap.content = "▄".repeat(renderer.width); bottomCap.content = "▀".repeat(renderer.width);

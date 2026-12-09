@@ -503,6 +503,42 @@ test("composer follows the draft's wrapped height up to both viewport limits", a
   assert.equal(ui.picker.visible, false);
 });
 
+test("short terminals keep the footer and context picker visible without sizing from the placeholder", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-short-composer-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const file = `${"long-".repeat(40)}attached.ts`;
+  await writeFile(path.join(cwd, file), "contents\n");
+  const setup = await createTestRenderer({ width: 40, height: 18, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const client: ChatClient = { chat: { completions: { async create() { throw new Error("must not submit"); } } } };
+  const chat = new TuiChat(client, { cwd });
+  await chat.attach(file);
+  const ui = mountChatUI(setup.renderer, chat, "openrouter/anthropic/claude-sonnet-4.5");
+  await setup.flush();
+  assert.equal(ui.input.height, 1, "empty draft ignores the wrapped placeholder");
+  ui.input.setText("a"); await setup.flush();
+  assert.equal(ui.input.height, 1);
+  ui.input.clear(); await setup.flush();
+  assert.equal(ui.input.height, 1);
+
+  ui.input.setText("draft line\n".repeat(25)); ui.input.gotoBufferEnd(); await setup.flush();
+  assert.match(setup.captureCharFrame(), /Tokens: —/);
+  assert.ok(ui.footerRight.y < 18);
+
+  setup.resize(35, 17);
+  const query = `/context ${file}`;
+  ui.input.setText(query); ui.input.gotoBufferEnd(); await setup.flush();
+  assert.ok(ui.picker.visible && ui.picker.y >= 0);
+  const frame = setup.captureCharFrame();
+  assert.match(frame, /Working directory:/);
+  assert.match(frame, /Session:/);
+  assert.match(frame, /› @long-/);
+  assert.equal(ui.input.plainText, query);
+  ui.input.setText("draft line\n".repeat(25)); await setup.flush();
+  assert.equal(ui.picker.visible, false);
+  assert.equal(ui.input.height, 11, "closing the picker restores the usual composer budget");
+});
+
 test("sidebar divider drags across pane boundaries, clamps safely and remembers session width", async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-sidebar-drag-"));
   const setup = await createTestRenderer({ width: 160, height: 40, kittyKeyboard: true, enableMouseMovement: true });
@@ -1857,6 +1893,22 @@ test("transcript scrollbar scales prompt markers with their rendered height", as
   setup.resize(110, 35); await setup.flush();
   assert.deepEqual(markerRows(), atBottom);
 
+  // Give the track many more content rows than viewport rows. Native track
+  // clicks at the same row can then miss the prompt by a full viewport.
+  const secondPrompt = prompts[1]!;
+  transcript.add(new TextRenderable(setup.renderer, {
+    content: "Earlier history\n".repeat(1000), width: "100%", flexShrink: 0,
+  }), transcript.getChildren().indexOf(secondPrompt));
+  await setup.flush();
+  const secondMarkerRow = bar.y + expectedRows(secondPrompt)[0]!;
+  await setup.mockMouse.click(markerColumn(), secondMarkerRow);
+  await setup.flush();
+  assert.match(setup.captureCharFrame(), /Second prompt/, "click reveals the marked prompt");
+  const afterClick = transcript.scrollTop;
+  await setup.mockMouse.drag(markerColumn(), secondMarkerRow, markerColumn(), bar.y + 1);
+  await setup.flush();
+  assert.ok(transcript.scrollTop < afterClick, "a drag that starts on a marker still scrolls natively");
+
   ui.input.setText("/"); ui.input.gotoBufferEnd(); await setup.flush();
   assert.equal(ui.picker.visible, true);
   const popupRow = ui.picker.y + 1;
@@ -2174,6 +2226,11 @@ test("update actions share per-file review, cancel, apply and reject state with 
     assertEditMarkers(panels, []);
     ui.transcript.scrollTo(0); await setup.flush();
     assertEditMarkers(panels, []);
+    const track = ui.transcript.verticalScrollBar;
+    const editRow = Math.round((first.screenY - ui.transcript.content.y) * track.height / ui.transcript.scrollHeight);
+    await setup.mockMouse.click(track.x + track.width - 1, track.y + editRow); await setup.flush();
+    assert.ok(first.screenY >= ui.transcript.viewport.y && first.screenY < ui.transcript.viewport.y + ui.transcript.viewport.height,
+      "clicking an edit marker reveals its block");
     ui.transcript.scrollTo(ui.transcript.scrollHeight); await setup.flush();
     for (const panel of panels) {
       assert.ok(node(panel, "-actions").visible && node(panel, "-review").visible && node(panel, "-reject").visible);
@@ -2291,9 +2348,64 @@ test("update actions share per-file review, cancel, apply and reject state with 
     const rejectedFrame = setup.captureCharFrame().split("\n")
       .slice(bar.y, bar.y + bar.height).map((row) => row[rightColumn]).join("");
     assert.match(rejectedFrame, /┐┊+┘/);
+    for (const command of ["/switch saved", "/new other", "/switch saved"]) {
+      await send(command);
+      if (command === "/new other") continue;
+      const restored = ui.transcript.getChildren().filter((child) => child instanceof TextRenderable && child.plainText.startsWith("<update"));
+      assert.equal(restored.length, 6);
+      assertEditMarkers([], [restored[0]!, restored[1]!, restored[3]!], [restored[2]!, restored[4]!, restored[5]!]);
+      assert.equal(chat.pendingCount, 0);
+      assert.doesNotMatch(setup.captureCharFrame(), /\[ Apply \]|\[ Review \]|\[ Reject \]/);
+    }
     await send("/clear");
     assert.equal(ui.transcript.verticalScrollBar.visible, false);
   } finally { await setup.dispose(); await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("edits keep their outcomes and show a warning if a named thread has a save conflict", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ask-tui-edit-save-conflict-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  for (const file of ["a.ts", "b.ts", "other.ts"]) await writeFile(path.join(cwd, file), "old\n");
+  const setup = await createTestRenderer({ width: 140, height: 55, kittyKeyboard: true });
+  t.after(() => setup.dispose());
+  const client: ChatClient = { chat: { completions: { async create() {
+    const content = ["a.ts", "b.ts"].map((file) => `<update path="${file}">\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n</update>`).join("\n");
+    return { id: "test", object: "chat.completion", created: 0, model: "test", choices: [
+      { index: 0, finish_reason: "stop", logprobs: null, message: { role: "assistant", refusal: null, content } },
+    ] };
+  } } } };
+  const options = { cwd, env: { ASK_STATE_DIR: path.join(cwd, "state") } };
+  const chat = new TuiChat(client, options);
+  const ui = mountChatUI(setup.renderer, chat, "test");
+  const send = async (text: string) => {
+    ui.input.setText(text); ui.input.gotoBufferEnd(); setup.mockInput.pressEnter();
+    await waitUntilIdle(ui); await setup.flush();
+  };
+  await send("/switch work");
+  ui.transcript.add(new TextRenderable(setup.renderer, { content: "Earlier history\n".repeat(80), width: "100%", flexShrink: 0 }));
+  await send("Fix @a.ts @b.ts");
+  const concurrent = new TuiChat(client, options);
+  await concurrent.switchThread("work");
+  await concurrent.attach("other.ts"); // Advance the on-disk revision.
+
+  await send("/review a.ts"); await send("/apply a.ts");
+  assert.equal(await readFile(path.join(cwd, "a.ts"), "utf8"), "new\n");
+  assert.equal(ui.input.plainText, "", "a successful edit is not restored as a failed command draft");
+  assert.match(setup.captureCharFrame(), /Thread outcome not saved: .*Thread changed in another process/);
+  const panels = ui.transcript.getChildren().filter((child) => child.id.startsWith("update-"));
+  const row = panels[1]!.getChildren().find((node) => node.id.endsWith("-block"))!
+    .getChildren().find((node) => node.id.endsWith("-actions"))!;
+  const reject = row.getChildren().find((node) => node.id.endsWith("-buttons"))!
+    .getChildren().find((node) => node.id.endsWith("-reject"))!;
+  await setup.mockMouse.click(reject.x + 2, reject.y); await waitUntilIdle(ui); await setup.flush();
+  assert.equal(await readFile(path.join(cwd, "b.ts"), "utf8"), "old\n");
+  assert.equal(chat.pendingCount, 0);
+  const warnings = ui.transcript.getChildren().filter((node) => node instanceof TextRenderable && node.plainText.startsWith("Thread outcome not saved:"));
+  assert.equal(warnings.length, 2);
+  const bar = ui.transcript.verticalScrollBar;
+  const colors = markerColors(setup, bar.x + bar.width - 1, bar.y, bar.height);
+  assert.ok(colors.some((color) => color?.equals(parseColor("#72a591"))), "applied marker remains visible");
+  assert.ok(colors.some((color) => color?.equals(parseColor("#4f5867"))), "rejected marker remains visible");
 });
 
 test("conflicting, unmatched and incomplete proposals have no block actions", async () => {

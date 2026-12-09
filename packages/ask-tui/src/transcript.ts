@@ -1,12 +1,12 @@
 import {
   BoxRenderable, MarkdownRenderable, SyntaxStyle, TextRenderable, StyledText,
-  bold, fg, italic, parseColor, strikethrough, type CliRenderer, type OptimizedBuffer, type ScrollBoxRenderable, type TextChunk,
+  bold, fg, italic, parseColor, strikethrough, type CliRenderer, type OptimizedBuffer, type Renderable, type ScrollBoxRenderable, type TextChunk,
 } from "@opentui/core";
 import type { Token } from "marked";
 import { sanitizeForTerminal, terminalField } from "@codehaus-au/ask/internal/terminal";
 import type { UpdateView } from "@codehaus-au/ask/internal/config";
 import { mixColor, type TuiTheme } from "./theme.ts";
-import { parseUpdateRegions, type UpdateRegion, type UpdateSummary } from "./updates.ts";
+import { parseUpdateRegions, savedEditOutcomes, type UpdateRegion, type UpdateSummary } from "./updates.ts";
 import { createUpdatePanel, type UpdateAction, type UpdateReview } from "./update-panel.ts";
 import { COMPOSER_PADDING } from "./layout.ts";
 
@@ -35,7 +35,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
   const userMessages: BoxRenderable[] = [];
   const markdownText = new Set<TextRenderable>();
   const caps: { text: TextRenderable; glyph: string }[] = [];
-  const allUpdatePanels: ReturnType<typeof createUpdatePanel>[] = [];
+  const editMarkers: { node: Renderable; marker: EditMarker | undefined }[] = [];
   const updatePanels = new Map<string, ReturnType<typeof createUpdatePanel>[]>();
   const reviews = new Map<string, UpdateReview>();
   const style = SyntaxStyle.fromStyles({
@@ -45,8 +45,32 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     "markup.raw": { fg: theme.palette.code },
   }, renderer.nativeScene);
 
+  const markerTargets = new Map<string, Renderable>();
+  const cellKey = (x: number, y: number) => `${x},${y}`;
+  let markerPress: { cell: string; node: Renderable } | undefined;
+  transcript.onMouseDown = (event) => {
+    markerPress = undefined;
+    if (event.button !== 0 || event.target !== transcript) return;
+    const cell = cellKey(event.x, event.y);
+    const node = markerTargets.get(cell);
+    if (node) markerPress = { cell, node };
+  };
+  transcript.onMouseDrag = () => { markerPress = undefined; };
+  transcript.onMouseUp = (event) => {
+    if (event.button !== 0) return;
+    const press = markerPress;
+    markerPress = undefined;
+    if (!press || event.target !== transcript || press.cell !== cellKey(event.x, event.y) ||
+        markerTargets.get(press.cell) !== press.node) return;
+    // Let OpenTUI finish the track gesture first. Only a click overrides its final scroll position.
+    queueMicrotask(() => {
+      if (!press.node.isDestroyed) transcript.scrollTo(press.node.screenY - transcript.content.y);
+    });
+  };
+
   // Paint the outer columns as gutters, leaving the center thumb and native hit target intact.
   function paintMarkers(buffer: OptimizedBuffer) {
+    markerTargets.clear();
     const bar = transcript.verticalScrollBar;
     if (!bar.visible || bar.height < 1 || bar.width < 4) return;
     const height = bar.height;
@@ -60,22 +84,22 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
     const trackBackground = parseColor(theme.palette.panel);
     // Measure both block boundaries on the track, keeping even very small blocks visible.
     const scale = (offset: number) => Math.round(offset * height / scrollHeight);
-    const range = (node: BoxRenderable) => {
+    const range = (node: Renderable) => {
       const offset = node.screenY - contentY;
       const start = Math.max(0, Math.min(height - 1, scale(offset)));
       return { start, end: Math.max(start + 1, Math.min(height, scale(offset + node.height))) };
     };
-    const prompts = new Set<number>();
-    const edits = new Map<number, { marker: EditMarker }>();
+    const prompts = new Map<number, Renderable>();
+    const edits = new Map<number, { marker: EditMarker; node: Renderable }>();
     for (const message of userMessages) {
       const { start, end } = range(message);
-      for (let row = start; row < end; row++) prompts.add(row);
+      for (let row = start; row < end; row++) if (!prompts.has(row)) prompts.set(row, message);
     }
-    for (const panel of allUpdatePanels) {
+    for (const panel of editMarkers) {
       const marker = panel.marker;
       if (!marker) continue;
       const { start, end } = range(panel.node);
-      const span = { marker } as const;
+      const span = { marker, node: panel.node };
       for (let row = start; row < end; row++) {
         const current = edits.get(row);
         if (!current || markerPriority[marker] > markerPriority[current.marker]) edits.set(row, span);
@@ -94,9 +118,11 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
       const screenRow = y + row;
       if (screenRow >= popupTop && screenRow < popupBottom) continue;
       const edit = edits.get(row);
-      const prompt = prompts.has(row);
+      const prompt = prompts.get(row);
+      if (prompt) markerTargets.set(cellKey(left, screenRow), prompt);
       buffer.setCell(left, screenRow, prompt ? "▐" : " ", prompt ? markers.prompt : background, background);
       if (edit) {
+        markerTargets.set(cellKey(right, screenRow), edit.node);
         const fromAbove = edits.get(row - 1) === edit;
         const toBelow = edits.get(row + 1) === edit;
         const [top, middle, bottom, single] = edit.marker === "pending" ? ["┓", "┃", "┛", "╸"]
@@ -111,9 +137,11 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
   renderer.addPostProcessFn(paintMarkers);
 
   function addText(content: string, color = "#9baac1") {
-    transcript.add(new TextRenderable(renderer, {
+    const node = new TextRenderable(renderer, {
       id: `message-${serial++}`, content: sanitizeForTerminal(content), fg: color, width: "100%", flexShrink: 0, selectable: true,
-    }));
+    });
+    transcript.add(node);
+    return node;
   }
 
   function cap(id: string, glyph: string) {
@@ -164,26 +192,42 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
   function addAnswer(content: string, previews: readonly UpdateReview[], action: (action: UpdateAction, path: string) => void) {
     for (const panels of updatePanels.values()) for (const panel of panels) panel.sync(undefined);
     updatePanels.clear(); reviews.clear();
-    let regions: UpdateRegion[];
-    try { regions = parseUpdateRegions(content); }
-    catch { addMarkdown(content); return; }
-    if (!regions.length) { addMarkdown(content); return; }
-    const lines = content.replace(/\r\n/g, "\n").split("\n");
     const byPath = new Map(previews.map((preview) => [preview.path, preview]));
-    let start = 0;
-    for (const region of regions) {
-      const prose = lines.slice(start, region.startLine).join("\n");
-      if (prose.trim()) addMarkdown(prose);
-      const raw = lines.slice(region.startLine, region.endLine).join("\n");
+    addAnswerParts(content, addMarkdown, (region, raw) => {
       const panel = createUpdatePanel(renderer, `update-${serial++}`, region.block, raw, updateView, byPath.get(region.block.path), (name) => action(name, region.block.path));
       const panels = updatePanels.get(region.block.path) ?? [];
       panels.push(panel); updatePanels.set(region.block.path, panels);
       transcript.add(panel.node);
-      allUpdatePanels.push(panel);
+      editMarkers.push(panel);
+    });
+  }
+
+  function addSavedAnswer(content: string, decisions?: readonly string[]) {
+    const outcomes = savedEditOutcomes(decisions);
+    if (!outcomes.size) { addText(content); return; }
+    addAnswerParts(content, addText, (region, raw) => {
+      const node = addText(raw);
+      const marker = outcomes.get(region.block.path);
+      if (marker) editMarkers.push({ node, marker });
+    });
+  }
+
+  function addAnswerParts(content: string, addProse: (text: string) => void, addBlock: (region: UpdateRegion, raw: string) => void) {
+    let regions: UpdateRegion[];
+    try { regions = parseUpdateRegions(content); }
+    catch { addProse(content); return; }
+    if (!regions.length) { addProse(content); return; }
+    const lines = content.replace(/\r\n/g, "\n").split("\n");
+    let start = 0;
+    for (const region of regions) {
+      const prose = lines.slice(start, region.startLine).join("\n");
+      if (prose.trim()) addProse(prose);
+      const raw = lines.slice(region.startLine, region.endLine).join("\n");
+      addBlock(region, raw);
       start = region.endLine;
     }
     const prose = lines.slice(start).join("\n");
-    if (prose.trim()) addMarkdown(prose);
+    if (prose.trim()) addProse(prose);
   }
 
   /** What the model proposed, before any diff is shown. Nothing is written yet. */
@@ -222,7 +266,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
 
   function clear() {
     updatePanels.clear(); reviews.clear();
-    allUpdatePanels.length = 0;
+    editMarkers.length = 0; markerTargets.clear(); markerPress = undefined;
     renderer.clearSelection();
     for (const child of [...transcript.getChildren()]) {
       transcript.remove(child);
@@ -237,7 +281,7 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
   }
 
   return {
-    addText, addUserMessage, addAnswer, proposals, review, clear,
+    addText, addUserMessage, addAnswer, addSavedAnswer, proposals, review, clear,
     rejected(paths: readonly string[]) {
       for (const path of paths) for (const panel of updatePanels.get(path) ?? []) panel.reject();
     },
@@ -264,6 +308,6 @@ export function createTranscript(renderer: CliRenderer, transcript: ScrollBoxRen
       style.registerStyle("markup.raw", { fg: theme.palette.code });
     },
     resize() { for (const { text, glyph } of caps) text.content = glyph.repeat(renderer.width); },
-    dispose() { renderer.removePostProcessFn(paintMarkers); markdownText.clear(); caps.length = 0; userMessages.length = 0; allUpdatePanels.length = 0; updatePanels.clear(); reviews.clear(); style.destroy(); },
+    dispose() { renderer.removePostProcessFn(paintMarkers); markdownText.clear(); caps.length = 0; userMessages.length = 0; editMarkers.length = 0; markerTargets.clear(); markerPress = undefined; updatePanels.clear(); reviews.clear(); style.destroy(); },
   };
 }

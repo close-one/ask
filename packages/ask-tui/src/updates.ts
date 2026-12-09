@@ -39,6 +39,35 @@ export interface UpdateRegion {
   readonly endLine: number;
 }
 
+export type EditOutcome = "applied" | "rejected";
+const decisionText = {
+  applied: ["Local edit decision: approved and applied updates to ", "."],
+  rejected: ["Local edit decision: rejected proposals for ", "; those files were not written."],
+} as const;
+
+export function updateDecision(outcome: EditOutcome, paths: readonly string[]): string {
+  const [prefix, suffix] = decisionText[outcome];
+  return prefix + JSON.stringify(paths) + suffix;
+}
+
+/** Restore outcomes from local decision notes, never from model-authored prose. */
+export function savedEditOutcomes(decisions: readonly string[] = []): Map<string, EditOutcome> {
+  const outcomes = new Map<string, EditOutcome>();
+  for (const note of decisions) {
+    for (const outcome of ["applied", "rejected"] as const) {
+      const [prefix, suffix] = decisionText[outcome];
+      if (!note.startsWith(prefix) || !note.endsWith(suffix)) continue;
+      try {
+        const paths: unknown = JSON.parse(note.slice(prefix.length, -suffix.length));
+        if (Array.isArray(paths) && paths.every((path) => typeof path === "string")) {
+          for (const path of paths) outcomes.set(path, outcome);
+        }
+      } catch { /* Older or unrecognized notes remain plain text. */ }
+    }
+  }
+  return outcomes;
+}
+
 /** Strict line-based grammar. Examples inside Markdown fences are not proposals.
  * CRLF responses are read as LF; prepareUpdates restores a CRLF file's endings.
  */

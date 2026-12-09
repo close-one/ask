@@ -138,12 +138,17 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     return rows;
   }
 
+  function hidePicker() {
+    picker.visible = false;
+    layout.reservePopupRows(0);
+  }
+
   function refresh() {
     if (!state.alive) return;
     const prefix = input.editBuffer.getTextRange(0, input.cursorOffset);
     const command = prefix === input.plainText ? /^\/(attach|detach|unskill|context|skills?|theme|switch)\s+([^\n]*)$/.exec(prefix) : null;
     if (command?.[1] !== "switch" || state.working || prefix === dismissedAt) threadList = undefined;
-    if (state.working || prefix === dismissedAt) { cancelThemePreview(); matches = []; picker.visible = false; return; }
+    if (state.working || prefix === dismissedAt) { cancelThemePreview(); matches = []; hidePicker(); return; }
     const previous = matches[selected];
     const oldMode = mode;
     if (command?.[1] !== "theme") cancelThemePreview();
@@ -186,7 +191,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
       matches = filterPopupItems(SLASH_COMMANDS.map((entry) => ({ kind: "command", value: entry.value, label: entry.value, description: entry.description })), prefix.slice(1));
     } else {
       const current = mention();
-      if (!current) { matches = []; picker.visible = false; return; }
+      if (!current) { matches = []; hidePicker(); return; }
       mode = "mention";
       void loadCandidates();
       matches = candidates.filter((candidate) => isFileCandidateVisible(candidate, current.query))
@@ -216,8 +221,12 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     const metadataRows = mode === "context" ? 2 : 0;
     pickerMetadata.visible = metadataRows > 0;
     if (metadataRows) pickerMetadata.content = `Working directory: ${terminalField(chat.sessionStats.cwd)}\nSession: ${chat.sessionStats.turns} response(s) · ${chat.pendingCount} pending file(s)`;
-    const count = Math.max(1, Math.min(7,
-      renderer.height - Math.max(14, layout.composerRows + 5) - metadataRows - (mode === "context" ? 4 : 0)));
+    // Borders and hint, metadata, and up to two rows for each section.
+    const fixedContextRows = 3 + metadataRows + 4;
+    layout.reservePopupRows(mode === "context" ? fixedContextRows + 1 : 0);
+    const count = Math.max(1, Math.min(7, mode === "context"
+      ? renderer.height - layout.composerRows - 2 - fixedContextRows // Footer and outer padding.
+      : renderer.height - Math.max(14, layout.composerRows + 5)));
     const start = Math.max(0, selected - count + 1);
     const visible = matches.slice(start, start + count);
     const renderItem = (item: PopupItem) => `${item === matches[selected] ? "›" : " "} ${terminalField(item.label)}${item.description ? `  ${terminalField(item.description)}` : ""}`;
@@ -312,7 +321,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
         openManager(item.value.slice(1) as ManagerMode); return;
       }
       input.setText(item.value + (run ? "" : " ")); input.gotoBufferEnd();
-      if (run) void actions.submit(); else { dismissedAt = input.plainText; picker.visible = false; }
+      if (run) void actions.submit(); else { dismissedAt = input.plainText; hidePicker(); }
       return;
     }
     if (item.kind === "thread") {
@@ -324,7 +333,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
     if (item.kind === "theme") {
       const [name, variant] = item.value.split(" ");
       themeBeforePreview = null; actions.applyTheme(name!, variant as ThemeMode);
-      input.setText(""); dismissedAt = ""; picker.visible = false; matches = [];
+      input.setText(""); dismissedAt = ""; hidePicker(); matches = [];
       actions.themeChosen(name!, variant as ThemeMode); input.focus(); return;
     }
     if (!run) return;
@@ -349,7 +358,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
   };
   return {
     refresh, openManager,
-    dismiss() { dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); picker.visible = false; matches = []; },
+    dismiss() { dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); hidePicker(); matches = []; },
     contentChanged() { dismissedAt = ""; refresh(); },
     get loadingSkills() { return loadingSkills; },
     get loadingThreads() { return threadList?.loading ?? false; },
@@ -367,7 +376,7 @@ export function createCompletion(renderer: CliRenderer, chat: TuiChat, layout: C
         if (mode === "skills") invalidateSkills();
         if (mode === "themes") cancelThemePreview();
         if (manager) input.setText("");
-        dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); picker.visible = false; matches = [];
+        dismissedAt = input.editBuffer.getTextRange(0, input.cursorOffset); hidePicker(); matches = [];
       } else if (matches.length && (key.name === "up" || key.name === "down")) {
         key.preventDefault(); selected = (selected + (key.name === "up" ? -1 : 1) + matches.length) % matches.length; paint();
       } else if (matches.length && (key.name === "tab" || (key.name === "return" && !key.shift && !key.ctrl && !key.meta))) {
